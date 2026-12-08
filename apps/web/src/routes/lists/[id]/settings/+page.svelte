@@ -11,7 +11,6 @@
 	import { ApiError } from '$lib/api/client';
 	import { buildPasscodeHash } from '$lib/passcode';
 	import { refreshBadgeCount } from '$lib/pwa/badge';
-	import { consumeListOrigin } from '$lib/nav-direction';
 	import IconPicker from '$lib/components/IconPicker.svelte';
 	import ColorPicker from '$lib/components/ColorPicker.svelte';
 	import PageHeader from '$lib/components/PageHeader.svelte';
@@ -41,9 +40,6 @@
 	let settingPasscode = $state(false);
 	let draftPin = $state('');
 	let savingPasscode = $state(false);
-	// See items/[itemId]/+page.svelte's `cameFromList` — same rationale, used
-	// by the header back arrow below to prefer a real `history.back()`.
-	let cameFromList = false;
 
 	async function loadAll() {
 		loading = true;
@@ -75,15 +71,12 @@
 			void goto(resolve('/login'));
 			return;
 		}
-		cameFromList = consumeListOrigin();
 		void loadAll();
 	});
 
+	// Back always returns to this list — its structural parent — never
+	// `history.back()`, which can land on an earlier item edit or submenu.
 	async function returnToList() {
-		if (cameFromList) {
-			window.history.back();
-			return;
-		}
 		await goto(resolve('/lists/[id]', { id: String(listId) }));
 	}
 

@@ -3,7 +3,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render } from 'vitest-browser-svelte';
 import { setToken, clearToken } from '$lib/api/token';
 import { ApiError } from '$lib/api/client';
-import { markListOrigin } from '$lib/nav-direction';
 
 vi.mock('$app/state', () => ({ page: { params: { id: '5' } } }));
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
@@ -86,21 +85,6 @@ describe('Favorites +page.svelte', () => {
 
 		await expect.poll(() => vi.mocked(goto).mock.calls.length).toBe(1);
 		expect(goto).toHaveBeenCalledWith('/lists/5');
-	});
-
-	it('goes back in history instead when this page was reached from the list', async () => {
-		const historyBackSpy = vi.spyOn(window.history, 'back').mockImplementation(() => {});
-		markListOrigin();
-
-		render(FavoritesPage);
-		await expect.element(page.getByRole('link', { name: 'Back to list' })).toBeInTheDocument();
-
-		await page.getByRole('link', { name: 'Back to list' }).click();
-
-		await expect.poll(() => historyBackSpy.mock.calls.length).toBe(1);
-		expect(goto).not.toHaveBeenCalled();
-
-		historyBackSpy.mockRestore();
 	});
 
 	it('sets the document title to the loading fallback before the list resolves, then to the list favorites title', async () => {

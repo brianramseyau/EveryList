@@ -10,7 +10,6 @@
 	import { fetchItems, updateItem } from '$lib/api/items';
 	import { fetchStores } from '$lib/api/stores';
 	import { ApiError } from '$lib/api/client';
-	import { consumeListOrigin } from '$lib/nav-direction';
 	import Icon from '$lib/components/Icon.svelte';
 	import PageHeader from '$lib/components/PageHeader.svelte';
 	import Loader from '$lib/components/Loader.svelte';
@@ -26,9 +25,6 @@
 
 	let addingToList = $state<number | null>(null);
 	let addedMessage = $state<string | null>(null);
-	// See items/[itemId]/+page.svelte's `cameFromList` — same rationale, used
-	// by the header back arrow below to prefer a real `history.back()`.
-	let cameFromList = false;
 
 	// An item blocks re-adding only while it's unchecked — a checked-off item
 	// has already been "used up", so tapping the favorite again to add a
@@ -59,15 +55,12 @@
 			void goto(resolve('/login'));
 			return;
 		}
-		cameFromList = consumeListOrigin();
 		void loadAll();
 	});
 
+	// Back always returns to this list — its structural parent — never
+	// `history.back()`, which can land on an earlier item edit or submenu.
 	async function returnToList() {
-		if (cameFromList) {
-			window.history.back();
-			return;
-		}
 		await goto(resolve('/lists/[id]', { id: String(listId) }));
 	}
 

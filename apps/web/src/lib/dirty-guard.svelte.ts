@@ -48,9 +48,7 @@ export function createDirtyGuard(isDirty: () => boolean) {
 		if (target.type === 'popstate' && typeof target.delta === 'number') {
 			// Re-issues the same back/forward traversal instead of goto()'s
 			// pushState — a push would leave this page's history entry on the
-			// stack (the next Back lands right back on it) and skip the
-			// popstate-only scroll restoration this app relies on elsewhere
-			// (see nav-direction.ts).
+			// stack, so the next Back would land right back on it.
 			window.history.go(target.delta);
 			return;
 		}

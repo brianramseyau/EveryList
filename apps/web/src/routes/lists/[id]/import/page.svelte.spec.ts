@@ -5,7 +5,6 @@ import type { BeforeNavigate } from '@sveltejs/kit';
 import type { ItemDto } from '@everylist/shared';
 import { setToken, clearToken } from '$lib/api/token';
 import { ApiError } from '$lib/api/client';
-import { markListOrigin } from '$lib/nav-direction';
 
 const beforeNavigateHandlers: Array<(navigation: BeforeNavigate) => void> = [];
 
@@ -214,17 +213,12 @@ describe('Paste Items +page.svelte', () => {
 		expect(navigation.cancel).not.toHaveBeenCalled();
 	});
 
-	it('goes back in history instead when this page was reached from the list', async () => {
-		const historyBackSpy = vi.spyOn(window.history, 'back').mockImplementation(() => {});
-		markListOrigin();
-
+	it('navigates back to the list when the header back arrow is used', async () => {
 		render(ImportPage);
 
 		await page.getByRole('link', { name: 'Cancel' }).click();
 
-		await expect.poll(() => historyBackSpy.mock.calls.length).toBe(1);
-		expect(goto).not.toHaveBeenCalled();
-
-		historyBackSpy.mockRestore();
+		await expect.poll(() => vi.mocked(goto).mock.calls.length).toBe(1);
+		expect(vi.mocked(goto).mock.calls[0]?.[0]).toBe('/lists/1');
 	});
 });
