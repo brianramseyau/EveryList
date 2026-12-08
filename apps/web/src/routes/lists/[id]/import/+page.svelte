@@ -7,7 +7,6 @@
 	import { getToken } from '$lib/api/token';
 	import { importItems } from '$lib/api/items';
 	import { ApiError } from '$lib/api/client';
-	import { consumeListOrigin } from '$lib/nav-direction';
 	import { createDirtyGuard } from '$lib/dirty-guard.svelte';
 	import PageHeader from '$lib/components/PageHeader.svelte';
 	import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
@@ -18,9 +17,6 @@
 	let importing = $state(false);
 	let error = $state<string | null>(null);
 	let saved = $state(false);
-	// See items/[itemId]/+page.svelte's `cameFromList` — same rationale, used
-	// by the header back arrow below to prefer a real `history.back()`.
-	let cameFromList = false;
 
 	const dirtyGuard = createDirtyGuard(() => !saved && importText.trim() !== '');
 
@@ -29,14 +25,11 @@
 			void goto(resolve('/login'));
 			return;
 		}
-		cameFromList = consumeListOrigin();
 	});
 
+	// Back always returns to this list — its structural parent — never
+	// `history.back()`, which can land on an earlier item edit or submenu.
 	async function returnToList() {
-		if (cameFromList) {
-			window.history.back();
-			return;
-		}
 		await goto(resolve('/lists/[id]', { id: String(listId) }));
 	}
 

@@ -41,11 +41,12 @@
 		backHref?: ResolvedPathname;
 		backLabel?: string;
 		// Overrides a plain navigation to `backHref` with caller-supplied logic
-		// (e.g. a real `history.back()` when it's known to land on the right
-		// screen — see $lib/nav-direction's `consumeListOrigin`) — `backHref`
-		// is still required alongside it as the link's href (so the row stays
-		// a real, right-clickable/middle-clickable link) and as the fallback
-		// target for that logic to fall back on.
+		// (e.g. remembering scroll before returning) — `backHref` is still
+		// required alongside it as the link's href (so the row stays a real,
+		// right-clickable/middle-clickable link). Back navigation must always
+		// land on the screen's structural parent — never `history.back()`,
+		// which can walk into an unrelated earlier entry (a previous item edit
+		// or submenu).
 		onBack?: () => void;
 		actions?: Snippet;
 		fixed?: boolean;

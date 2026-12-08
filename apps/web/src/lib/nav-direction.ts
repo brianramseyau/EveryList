@@ -32,45 +32,23 @@ export function consumeSkipTransition(): boolean {
 	return skip;
 }
 
-// A screen reached by clicking into it from the list-detail page (item edit,
-// list settings) can return to that exact list with a real `history.back()`
-// instead of pushing a fresh navigation to it — SvelteKit only restores a
-// page's prior scroll position for a genuine back/forward (popstate)
-// traversal, and a real back also collapses the stale intermediate entry
-// instead of leaving it for the *next* back press to land on. Call
-// `markListOrigin()` in the entry link's `onclick` (same timing as
-// `markBackNavigation`, above) and `consumeListOrigin()` once when the
-// destination screen mounts. Left unset — so `consumeListOrigin()` reports
-// false — for any other way of reaching that screen, e.g. the native app's
-// `everylist://lists/<id>/items/<itemId>` widget deep link
-// (+layout.svelte's `appUrlOpen` handler), which has no list entry in this
-// tab's history to go back to.
-let pendingListOrigin = false;
-
-export function markListOrigin(): void {
-	pendingListOrigin = true;
-}
-
-export function consumeListOrigin(): boolean {
-	const origin = pendingListOrigin;
-	pendingListOrigin = false;
-	return origin;
-}
-
-// A real `history.back()` (see above) only gets `markListOrigin`'s screen
-// back to the *URL* it left from — SvelteKit's own scroll restoration still
-// loses the race against this app's client-only data load: the list page
-// starts every fresh mount (a back navigation included — the component was
-// fully torn down when it navigated away, same as a forward one) with
-// `loading` true and `items` empty, so the "Loading…" placeholder is all
-// there is to scroll when the browser applies the remembered scrollY —
-// clamped near the top of that near-empty page, with nothing to redo it
-// once the real content streams back in a moment later. Remembering the
-// scroll position ourselves and reapplying it once the list has actually
-// reloaded (list-detail's own onMount, after `loadAll()` resolves) works
-// around that gap. Keyed by listId so a move-to-a-different-list (or any
-// other stale, never-consumed entry) can't get replayed onto the wrong
-// list — `consumeListScroll` returns null for a mismatched id instead.
+// Screens reached from the list-detail page (item edit, list settings, …)
+// return to it with an ordinary forward navigation, never `history.back()`:
+// back is always a structural step to the parent screen, so it can't land on
+// an unrelated earlier history entry such as a previous item edit or a
+// submenu the user happened to visit before. That rules out SvelteKit's own
+// scroll restoration, which only runs for a genuine back/forward traversal —
+// and even that loses the race against this app's client-only data load: the
+// list page starts every fresh mount (this return included — the component
+// was fully torn down when it navigated away) with `loading` true and
+// `items` empty, so the "Loading…" placeholder is all there is to scroll,
+// clamped near the top, with nothing to redo it once the real content
+// streams back in. Remembering the scroll position ourselves in the entry
+// link's `onclick` and reapplying it once the list has actually reloaded
+// (list-detail's own onMount, after `loadAll()` resolves) works around that
+// gap. Keyed by listId so a move-to-a-different-list (or any other stale,
+// never-consumed entry) can't get replayed onto the wrong list —
+// `consumeListScroll` returns null for a mismatched id instead.
 let pendingListScroll: { listId: number; scrollY: number } | null = null;
 
 const SCROLL_MEMORY_STORAGE_KEY = 'everylist:rememberListScroll';

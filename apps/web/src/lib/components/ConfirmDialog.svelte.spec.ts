@@ -69,8 +69,25 @@ describe('ConfirmDialog.svelte', () => {
 		const onCancel = vi.fn();
 		render(ConfirmDialog, { message: 'Discard?', onConfirm: vi.fn(), onCancel });
 
+		// Outside-click dismissal is armed on the next macrotask (see the
+		// component's own comment) — let that fire before a real outside click.
+		await new Promise((resolve) => setTimeout(resolve, 0));
 		document.body.click();
 
+		expect(onCancel).toHaveBeenCalledOnce();
+	});
+
+	it('ignores the click that opened it, then dismisses a later outside click', async () => {
+		const onCancel = vi.fn();
+		render(ConfirmDialog, { message: 'Discard?', onConfirm: vi.fn(), onCancel });
+
+		// Synchronous with mount, so this is the opening click's own task: it
+		// must not be mistaken for an outside click and dismiss the dialog.
+		document.body.click();
+		expect(onCancel).not.toHaveBeenCalled();
+
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		document.body.click();
 		expect(onCancel).toHaveBeenCalledOnce();
 	});
 

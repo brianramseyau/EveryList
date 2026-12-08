@@ -8,7 +8,7 @@ import type { SortableReorderParams } from '$lib/actions/sortable-reorder';
 import type { ConflictListener, FlushOutcomeListener } from '$lib/offline/flush';
 import { markSelfMutation, resetSelfMutationsForTesting } from '$lib/offline/self-mutations';
 import { resetUndoForTesting } from '$lib/undo';
-import { consumeListOrigin, consumeListScroll, rememberListScroll } from '$lib/nav-direction';
+import { consumeListScroll, rememberListScroll } from '$lib/nav-direction';
 import { REVEAL_PX } from '$lib/actions/swipe-reveal';
 
 // A full swipe now requires reaching REVEAL_PX (see swipe-reveal.ts's COMMIT_RATIO), not just
@@ -2918,10 +2918,11 @@ describe('List detail +page.svelte', () => {
 		await expect.element(page.getByRole('link', { name: 'Edit Bananas' })).toBeInTheDocument();
 	});
 
-	it('marks the list as the navigation origin when the desktop edit link is clicked', async () => {
+	it('remembers the scroll position when the desktop edit link is clicked', async () => {
 		vi.mocked(fetchItems).mockResolvedValue([
 			makeItem({ id: 100, name: 'Bananas', categoryId: 10 })
 		]);
+		const scrollYSpy = vi.spyOn(window, 'scrollY', 'get').mockReturnValue(320);
 
 		render(ListDetailPage);
 		await expect.element(page.getByText('Bananas')).toBeInTheDocument();
@@ -2937,7 +2938,9 @@ describe('List detail +page.svelte', () => {
 		link.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
 		document.removeEventListener('click', preventNav, { capture: true });
 
-		expect(consumeListOrigin()).toBe(true);
+		expect(consumeListScroll(1)).toBe(320);
+
+		scrollYSpy.mockRestore();
 	});
 
 	it('restores a remembered scroll position once the list has reloaded', async () => {

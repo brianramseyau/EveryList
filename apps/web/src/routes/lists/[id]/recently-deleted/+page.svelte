@@ -8,7 +8,6 @@
 	import { fetchList } from '$lib/api/lists';
 	import { fetchRecentItems, purgeItem, restoreItem } from '$lib/api/items';
 	import { ApiError } from '$lib/api/client';
-	import { consumeListOrigin } from '$lib/nav-direction';
 	import PageHeader from '$lib/components/PageHeader.svelte';
 	import Icon from '$lib/components/Icon.svelte';
 	import Loader from '$lib/components/Loader.svelte';
@@ -21,9 +20,6 @@
 	let error = $state<string | null>(null);
 	let confirmingPurgeId = $state<number | null>(null);
 	let purging = $state(false);
-	// See items/[itemId]/+page.svelte's `cameFromList` — same rationale, used
-	// by the header back arrow below to prefer a real `history.back()`.
-	let cameFromList = false;
 
 	async function loadAll() {
 		loading = true;
@@ -42,15 +38,12 @@
 			void goto(resolve('/login'));
 			return;
 		}
-		cameFromList = consumeListOrigin();
 		void loadAll();
 	});
 
+	// Back always returns to this list — its structural parent — never
+	// `history.back()`, which can land on an earlier item edit or submenu.
 	async function returnToList() {
-		if (cameFromList) {
-			window.history.back();
-			return;
-		}
 		await goto(resolve('/lists/[id]', { id: String(listId) }));
 	}
 

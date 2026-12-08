@@ -26,6 +26,15 @@
 	// aria-describedby below points at.
 	const messageId = $props.id();
 
+	// Outside-click dismissal is armed one task after mount. A dialog can mount
+	// synchronously from within the very click that opens it (e.g. the dirty
+	// guard opening this from a back-link's own click handler), and that same
+	// click then bubbles to the window listener below — without this it would
+	// count as an "outside" click and instantly dismiss the dialog it just
+	// opened. A macrotask (not a microtask) is required: microtasks can run
+	// between individual event listeners, before the click reaches `window`.
+	let dismissible = false;
+
 	// Cancel (the non-destructive action) gets initial focus, and the
 	// previously-focused element (e.g. the back link that triggered this
 	// prompt) gets it back once the dialog closes — otherwise focus is left
@@ -33,10 +42,17 @@
 	onMount(() => {
 		const previouslyFocused = document.activeElement as HTMLElement | null;
 		cancelButtonEl?.focus();
-		return () => previouslyFocused?.focus?.();
+		const armTimer = setTimeout(() => {
+			dismissible = true;
+		}, 0);
+		return () => {
+			clearTimeout(armTimer);
+			previouslyFocused?.focus?.();
+		};
 	});
 
 	function handleWindowClick(event: MouseEvent) {
+		if (!dismissible) return;
 		if (dialogEl && !event.composedPath().includes(dialogEl)) onCancel();
 	}
 

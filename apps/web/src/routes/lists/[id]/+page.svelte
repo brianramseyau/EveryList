@@ -30,7 +30,7 @@
 	import { subscribeToList } from '$lib/realtime';
 	import { onConflict, onCreateRejected, onFlushOutcome } from '$lib/offline/flush';
 	import { refreshBadgeCount } from '$lib/pwa/badge';
-	import { markListOrigin, rememberListScroll, consumeListScroll } from '$lib/nav-direction';
+	import { rememberListScroll, consumeListScroll } from '$lib/nav-direction';
 	import {
 		getShowChecked,
 		setShowChecked,
@@ -474,21 +474,17 @@
 		if (document.hidden) unlocked = false;
 	}
 
-	// Called from every click that navigates into item edit or list settings
-	// — see nav-direction.ts's `markListOrigin`/`rememberListScroll` for why
-	// saving/backing out of those screens needs both to get you back to
-	// exactly where you were.
-	function markListOriginAndScroll() {
-		markListOrigin();
+	// Called from every click that navigates into item edit or list settings —
+	// see nav-direction.ts's `rememberListScroll` for why returning from those
+	// screens (now an ordinary forward navigation to this list) still restores
+	// the scroll position the user left from.
+	function rememberScrollForNavigation() {
 		rememberListScroll(listId, window.scrollY);
 	}
 
-	// The header's own back arrow (to the lists overview) doesn't need
-	// `markListOrigin` — there's no "come back with a real history.back()"
-	// screen on the other end of it, just the ordinary lists list — but it
-	// still needs to remember the scroll position so tapping back into this
-	// same list later (a fresh forward navigation, not a history traversal)
-	// can restore it the same way `rememberedScroll` does above.
+	// The header's own back arrow (to the lists overview) remembers the scroll
+	// position so tapping back into this same list later can restore it the
+	// same way `rememberedScroll` does above.
 	async function returnToLists() {
 		rememberListScroll(listId, window.scrollY);
 		await goto(resolve('/lists'));
@@ -1265,7 +1261,7 @@
 						aria-label="Stores"
 						bind:this={storeMenuAnchor}
 						oncontextmenu={(event) => event.preventDefault()}
-						onclick={markListOriginAndScroll}
+						onclick={rememberScrollForNavigation}
 						class="store-trigger text-primary-600 hover:text-primary-700 dark:text-primary-400 dark:hover:text-primary-300"
 						use:longPress={{
 							disabled: stores.length === 0,
@@ -1394,7 +1390,7 @@
 						<PopoutMenuItem divider onclick={() => (shareView = true)}>Share</PopoutMenuItem>
 						<PopoutMenuItem
 							href={resolve('/lists/[id]/settings', { id: String(listId) })}
-							onclick={markListOriginAndScroll}
+							onclick={rememberScrollForNavigation}
 							disabled={isViewer}
 						>
 							List Settings
@@ -1408,7 +1404,7 @@
 				<a
 					href={resolve('/lists/[id]/import', { id: String(listId) })}
 					aria-label="Paste in a list"
-					onclick={markListOriginAndScroll}
+					onclick={rememberScrollForNavigation}
 					class="pointer-events-auto flex h-6 w-6 items-center justify-center transition-opacity {itemInputFocused
 						? 'opacity-100'
 						: 'pointer-events-none opacity-0'}"
@@ -1428,7 +1424,7 @@
 							<a
 								href={resolve('/lists/[id]/favorites', { id: String(listId) })}
 								aria-label="Favorites"
-								onclick={markListOriginAndScroll}
+								onclick={rememberScrollForNavigation}
 								class="flex h-11 w-11 shrink-0 items-center justify-center text-gray-600 dark:text-gray-400"
 							>
 								<Icon name="heart" class="h-5 w-5" />
@@ -1438,7 +1434,7 @@
 							<a
 								href={resolve('/lists/[id]/recently-deleted', { id: String(listId) })}
 								aria-label="Recently deleted"
-								onclick={markListOriginAndScroll}
+								onclick={rememberScrollForNavigation}
 								class="flex h-11 w-11 shrink-0 items-center justify-center text-gray-600 dark:text-gray-400"
 							>
 								<Icon name="history" class="h-5 w-5" />
@@ -1622,7 +1618,7 @@
 													disabled: !isCoarsePointer || isViewer || dragActive,
 													onCommitRight: () => removeItemWithUndo(item),
 													onCommitLeft: () => {
-														markListOriginAndScroll();
+														rememberScrollForNavigation();
 														void goto(
 															resolve('/lists/[id]/items/[itemId]', {
 																id: String(listId),
@@ -1801,7 +1797,7 @@
 															id: String(listId),
 															itemId: String(item.id)
 														})}
-														onclick={markListOriginAndScroll}
+														onclick={rememberScrollForNavigation}
 														aria-label={`Edit ${item.name}`}
 														data-reorder-ignore
 														class="flex h-11 w-11 shrink-0 items-center justify-center text-gray-400 hover:text-primary-600 dark:hover:text-primary-400 print:hidden"
