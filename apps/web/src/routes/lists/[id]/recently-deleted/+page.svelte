@@ -3,6 +3,7 @@
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { resolve } from '$app/paths';
+	import { Input } from 'flowbite-svelte';
 	import type { ItemDto, ListDto } from '@everylist/shared';
 	import { getToken } from '$lib/api/token';
 	import { fetchList } from '$lib/api/lists';
@@ -20,6 +21,15 @@
 	let error = $state<string | null>(null);
 	let confirmingPurgeId = $state<number | null>(null);
 	let purging = $state(false);
+	let searchQuery = $state('');
+
+	// Filtering is purely client-side — the recent-deleted endpoint already
+	// returns the whole (bounded) set, so no extra round-trip per keystroke.
+	const filteredItems = $derived.by(() => {
+		const needle = searchQuery.trim().toLowerCase();
+		if (!needle) return recentItems;
+		return recentItems.filter((item) => item.name.toLowerCase().includes(needle));
+	});
 
 	async function loadAll() {
 		loading = true;
@@ -64,6 +74,13 @@
 		return `Permanently delete "${item.name}"? This can't be undone.`;
 	}
 
+	// Same reason as purgeConfirmMessage: building the string here keeps the
+	// Svelte compiler from adding a defensive `?? ''` branch around a
+	// multi-part interpolated text node, which no test could ever hit.
+	function noMatchMessage(): string {
+		return `No items match "${searchQuery.trim()}".`;
+	}
+
 	async function confirmPurge(item: ItemDto) {
 		purging = true;
 		try {
@@ -99,55 +116,67 @@
 	{:else if recentItems.length === 0}
 		<p class="text-gray-600 dark:text-gray-400">Nothing recently deleted.</p>
 	{:else}
-		<ul class="flex flex-col gap-2">
-			{#each recentItems as item (item.id)}
-				<li class="flex flex-col gap-2 rounded-lg border border-gray-200 p-3 dark:border-gray-700">
-					<div class="flex items-center gap-2">
-						<span>{item.name}</span>
-						<button
-							type="button"
-							aria-label="Restore"
-							class="ml-auto text-gray-400 hover:text-primary-700 dark:hover:text-primary-400"
-							onclick={() => restoreRecentItem(item)}
-						>
-							<Icon name="restore" class="h-5 w-5" />
-						</button>
-						<button
-							type="button"
-							aria-label="Delete permanently"
-							class="text-gray-400 hover:text-red-600 dark:hover:text-red-400"
-							onclick={() => (confirmingPurgeId = item.id)}
-						>
-							<Icon name="deleteForever" class="h-5 w-5" />
-						</button>
-					</div>
-					{#if confirmingPurgeId === item.id}
-						<div
-							class="flex items-center gap-2 rounded-lg border border-red-200 p-2 dark:border-red-900"
-						>
-							<p class="text-sm text-red-600 dark:text-red-400">
-								{purgeConfirmMessage(item)}
-							</p>
+		<Input
+			type="search"
+			aria-label="Search deleted items"
+			placeholder="Search deleted items…"
+			bind:value={searchQuery}
+		/>
+		{#if filteredItems.length === 0}
+			<p class="text-gray-600 dark:text-gray-400">{noMatchMessage()}</p>
+		{:else}
+			<ul class="flex flex-col gap-2">
+				{#each filteredItems as item (item.id)}
+					<li
+						class="flex flex-col gap-2 rounded-lg border border-gray-200 p-3 dark:border-gray-700"
+					>
+						<div class="flex items-center gap-2">
+							<span>{item.name}</span>
 							<button
 								type="button"
-								class="ml-auto shrink-0 text-sm font-medium text-red-600 dark:text-red-400"
-								disabled={purging}
-								onclick={() => confirmPurge(item)}
+								aria-label="Restore"
+								class="ml-auto text-gray-400 hover:text-primary-700 dark:hover:text-primary-400"
+								onclick={() => restoreRecentItem(item)}
 							>
-								{purging ? 'Deleting…' : 'Confirm'}
+								<Icon name="restore" class="h-5 w-5" />
 							</button>
 							<button
 								type="button"
-								class="shrink-0 text-sm text-gray-600 dark:text-gray-400"
-								disabled={purging}
-								onclick={() => (confirmingPurgeId = null)}
+								aria-label="Delete permanently"
+								class="text-gray-400 hover:text-red-600 dark:hover:text-red-400"
+								onclick={() => (confirmingPurgeId = item.id)}
 							>
-								Cancel
+								<Icon name="deleteForever" class="h-5 w-5" />
 							</button>
 						</div>
-					{/if}
-				</li>
-			{/each}
-		</ul>
+						{#if confirmingPurgeId === item.id}
+							<div
+								class="flex items-center gap-2 rounded-lg border border-red-200 p-2 dark:border-red-900"
+							>
+								<p class="text-sm text-red-600 dark:text-red-400">
+									{purgeConfirmMessage(item)}
+								</p>
+								<button
+									type="button"
+									class="ml-auto shrink-0 text-sm font-medium text-red-600 dark:text-red-400"
+									disabled={purging}
+									onclick={() => confirmPurge(item)}
+								>
+									{purging ? 'Deleting…' : 'Confirm'}
+								</button>
+								<button
+									type="button"
+									class="shrink-0 text-sm text-gray-600 dark:text-gray-400"
+									disabled={purging}
+									onclick={() => (confirmingPurgeId = null)}
+								>
+									Cancel
+								</button>
+							</div>
+						{/if}
+					</li>
+				{/each}
+			</ul>
+		{/if}
 	{/if}
 </main>
