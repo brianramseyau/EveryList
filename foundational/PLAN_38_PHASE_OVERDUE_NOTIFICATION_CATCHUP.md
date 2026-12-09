@@ -1,0 +1,121 @@
+# Phase 38 — Retrigger Pending (Overdue) Deadline Notifications
+
+## Context
+
+PLAN_26 delivers deadline notifications three ways: server Web Push for the
+PWA, and on-device local scheduling for native (Capacitor) and Electron. All
+of them only ever fire for a deadline that has *not yet passed*: the local
+schedulers skip `at <= now` (`scheduled-deadlines.ts#computeScheduledDeadlines`)
+and the Web Push scheduler only covers a narrow window (`isNotificationDue` —
+15 minutes late for a timed deadline, the rest of the calendar day for a
+date-only one).
+
+That leaves a real gap. An item that is still unchecked but whose deadline
+passed with no notification delivered is never surfaced again. The main ways
+to get there:
+
+- **Factory reset / reinstall.** Local OS alarms and the app's own storage are
+  wiped. (A mere *reboot* is already handled: the patched
+  `@capacitor/local-notifications` `LocalNotificationRestoreReceiver` re-arms
+  saved alarms and fires ones that would have fired while the device was off;
+  iOS persists local notifications itself.)
+- **An item created/edited elsewhere** whose deadline passed before this
+  device ever synced it, so this device never scheduled it.
+- **Server downtime** past the Web Push grace window.
+- **A push subscription created/re-enabled after the deadline passed.**
+
+This phase adds a "catch-up" pass that (re)notifies for still-pending,
+already-due items — automatically when the app is opened, once when
+notifications are first enabled, and on demand from Settings.
+
+## Decisions
+
+- **Trigger:** automatically on app launch and native resume, once after a
+  successful enable, and a manual "Send overdue reminders" button in Settings.
+- **Scope:** unchecked items on deadline-enabled lists whose trigger time has
+  passed ("overdue pending").
+- **Presentation:** one notification per item (no summary).
+- **Dedupe:**
+  - Native/Electron keep a per-device **handled ledger** (localStorage) of
+    `itemId → deadline` entries the device has already scheduled or notified.
+    Anything already in the ledger is not re-notified. A fresh/reset device
+    has an empty ledger, so all its overdue items count as new — which is
+    exactly the reset case.
+  - PWA reuses the server's existing `deadline_notification_sends` dedupe log.
+    The client cannot know whether a normal Web Push already reached it, so
+    the server decides.
+- **Burst safeguard:** automatic and enable-time catch-up only cover items
+  **at most 7 days overdue** (`DEADLINE_CATCH_UP_MAX_AGE_DAYS`, shared). The
+  manual button is an explicit action and sends **all** overdue items. This
+  keeps a long-forgotten backlog from producing a storm while still surfacing
+  recent misses automatically.
+- **User setting:** a persisted on/off sub-setting, nested under Deadline
+  notifications (same "sub-item" shape as *Learn item categories* under
+  *Categories*). Default **on**; it gates both automatic catch-up and the
+  manual button. Turning the parent notification setting off hides the
+  sub-item but keeps its stored value.
+- **Platforms:** native, PWA, desktop.
+
+## Web (`apps/web`)
+
+- `lib/notifications/handled.ts` (new) — localStorage ledger
+  (`everylist:deadline-notification-handled`): `getHandledDeadlines`,
+  `markHandled`, `pruneHandled`, `resetHandledForTesting`.
+- `lib/notifications/scheduled-deadlines.ts` —
+  `computeOverduePendingDeadlines(lists, itemsByListId, handled, now, { force, maxAgeDays })`:
+  overdue (`triggerDate <= now`), unchecked, `useDeadline`, not already
+  handled, and — unless forced — no older than `maxAgeDays`.
+- `lib/notifications/native.ts` — `notifyOverdueNativeDeadlineNotifications`:
+  schedules each at ~now+1s through `LocalNotifications` (same `source:
+  'deadline'` tag/action types, id = item id) and marks it handled.
+  `syncNativeDeadlineNotifications` also marks future items handled and prunes
+  the ledger to the live item set.
+- `lib/notifications/electron.ts` — equivalent
+  `notifyOverdueElectronDeadlineNotifications` via `new Notification`, same
+  ledger bookkeeping.
+- `lib/notifications/sync.ts` — `loadDeadlineItems()` shared fetch;
+  `catchUpDeadlineNotifications({ manual, now })`; the new
+  `getOverdueCatchUpPreference`/`setOverdueCatchUpPreference`
+  (`everylist:deadline-overdue-catchup`, default on) and
+  `shouldAutoCatchUpDeadlineNotifications(loggedIn)`; a successful
+  `enableDeadlineNotifications` runs one catch-up when the sub-setting is on.
+- `lib/pwa/push.ts` — export `getSubscriptionId()`.
+- `routes/+layout.svelte` — auto catch-up on mount and native resume (gated by
+  the helper), but not on the existing 5-minute resync interval.
+- `routes/settings/+page.svelte` — indented On/Off sub-row "Remind me of
+  overdue items when I open the app" + "Send overdue reminders" button.
+
+## API (`apps/api`)
+
+- `app/services/deadline_notification_service.ts` — add
+  `isOverdueDeadline`, `isWithinCatchUpWindow`, and
+  `sendOverdueNotificationsForUser(userId, now, { subscriptionId?, force? })`:
+  accepted-member lists with `useDeadline`, candidate items due now or overdue,
+  the 7-day window unless forced, sends to the caller's subscriptions
+  (optionally just one), skips existing sends unless forced (then upserts the
+  send row so the normal scheduler still won't double-send). Per-push failures
+  are logged, not fatal — same policy as the scheduler.
+- `app/controllers/push_subscriptions_controller.ts#catchUp` +
+  `POST /api/v1/push/catch-up` (authenticated) + a small validator
+  (`{ subscriptionId?, force? }`). A supplied `subscriptionId` must belong to
+  the caller (404 otherwise). Additive route — no contract version bump, no
+  migration.
+- Regenerate `apps/api/.adonisjs/` via `pnpm dev`.
+
+## Tests
+
+- Web: `computeOverduePendingDeadlines` (overdue, 7-day boundary, handled
+  skip, force bypass), ledger, native/electron notify, `catchUpDeadlineNotifications`
+  per platform, the preference + gating helper (including the no-`window`
+  SSR guard), and Settings sub-row visibility/toggle/button/feedback.
+- API: unit coverage for the overdue/window helpers; functional coverage for
+  the endpoint (sends, future/checked/`useDeadline`-off skips, 7-day window,
+  sends-log dedupe, force re-send with one row, subscription scoping and
+  ownership/404).
+- `pnpm check` before opening a PR.
+
+## Out of scope
+
+- A configurable catch-up window (fixed at 7 days for now).
+- Summary/digest notifications; per-item only.
+- True native push (APNs/FCM).

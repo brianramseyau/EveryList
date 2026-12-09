@@ -5,7 +5,10 @@ import webpush from 'web-push'
 import type { ListDto, ItemDto } from '@everylist/shared'
 import PushSubscription from '#models/push_subscription'
 import DeadlineNotificationSend from '#models/deadline_notification_send'
-import { sendDueDeadlineNotifications } from '#services/deadline_notification_service'
+import {
+  sendDueDeadlineNotifications,
+  sendOverdueNotificationsForUser,
+} from '#services/deadline_notification_service'
 import { bodyData, signupAndGetUser } from './helpers.js'
 
 test.group('Deadline notifications', (group) => {
@@ -279,5 +282,250 @@ test.group('Deadline notifications', (group) => {
 
     const remaining = await DeadlineNotificationSend.query().where('itemId', item.id)
     assert.lengthOf(remaining, 1)
+  })
+})
+
+test.group('Deadline catch-up', (group) => {
+  group.each.setup(() => testUtils.db().wrapInGlobalTransaction())
+
+  const originalSendNotification = webpush.sendNotification
+
+  group.each.teardown(() => {
+    webpush.sendNotification = originalSendNotification
+  })
+
+  function deadlineIn(offset: { minutes?: number; days?: number }): string {
+    return DateTime.now().plus(offset).toFormat("yyyy-MM-dd'T'HH:mm")
+  }
+
+  async function createDeadlineList(
+    client: Parameters<typeof signupAndGetUser>[0],
+    token: string,
+    useDeadline = true,
+    name = 'Chores'
+  ): Promise<ListDto> {
+    const response = await client
+      .post('/api/v1/lists')
+      .header('Authorization', `Bearer ${token}`)
+      .json({ name, useDeadline })
+    return bodyData<ListDto>(response)
+  }
+
+  async function createItem(
+    client: Parameters<typeof signupAndGetUser>[0],
+    token: string,
+    listId: number,
+    name: string,
+    deadline: string
+  ): Promise<ItemDto> {
+    const response = await client
+      .post(`/api/v1/lists/${listId}/items`)
+      .header('Authorization', `Bearer ${token}`)
+      .json({ name, deadline })
+    return bodyData<ItemDto>(response)
+  }
+
+  async function subscribe(
+    client: Parameters<typeof signupAndGetUser>[0],
+    token: string,
+    endpoint: string
+  ): Promise<{ id: number }> {
+    const response = await client
+      .post('/api/v1/push/subscriptions')
+      .header('Authorization', `Bearer ${token}`)
+      .json({ endpoint, p256dh: 'p256dh-key', auth: 'auth-key' })
+    return bodyData<{ id: number }>(response)
+  }
+
+  function recordSends(sent: { endpoint: string }[]): void {
+    webpush.sendNotification = (async (subscription: unknown) => {
+      sent.push(subscription as { endpoint: string })
+      return { statusCode: 201, headers: {}, body: '' }
+    }) as typeof webpush.sendNotification
+  }
+
+  test('sends overdue items within the window once, then dedupes', async ({ client, assert }) => {
+    const owner = await signupAndGetUser(client)
+    const list = await createDeadlineList(client, owner.token)
+    const item = await createItem(
+      client,
+      owner.token,
+      list.id,
+      'Overdue',
+      deadlineIn({ minutes: -30 })
+    )
+    await subscribe(client, owner.token, 'https://push.example.com/catch-up-dedupe')
+
+    const sent: { endpoint: string }[] = []
+    recordSends(sent)
+
+    const first = await client
+      .post('/api/v1/push/catch-up')
+      .header('Authorization', `Bearer ${owner.token}`)
+      .json({})
+    assert.equal(first.status(), 200)
+    assert.equal(bodyData<{ sent: number }>(first).sent, 1)
+    assert.lengthOf(sent, 1)
+    assert.lengthOf(await DeadlineNotificationSend.query().where('itemId', item.id), 1)
+
+    const second = await client
+      .post('/api/v1/push/catch-up')
+      .header('Authorization', `Bearer ${owner.token}`)
+      .json({})
+    assert.equal(bodyData<{ sent: number }>(second).sent, 0)
+    assert.lengthOf(sent, 1)
+  })
+
+  test('skips items older than 7 days unless forced, and force keeps one send row', async ({
+    client,
+    assert,
+  }) => {
+    const owner = await signupAndGetUser(client)
+    const list = await createDeadlineList(client, owner.token)
+    const item = await createItem(client, owner.token, list.id, 'Ancient', deadlineIn({ days: -8 }))
+    await subscribe(client, owner.token, 'https://push.example.com/catch-up-old')
+
+    const sent: { endpoint: string }[] = []
+    recordSends(sent)
+
+    const automatic = await client
+      .post('/api/v1/push/catch-up')
+      .header('Authorization', `Bearer ${owner.token}`)
+      .json({})
+    assert.equal(bodyData<{ sent: number }>(automatic).sent, 0)
+
+    const forced = await client
+      .post('/api/v1/push/catch-up')
+      .header('Authorization', `Bearer ${owner.token}`)
+      .json({ force: true })
+    assert.equal(bodyData<{ sent: number }>(forced).sent, 1)
+
+    const forcedAgain = await client
+      .post('/api/v1/push/catch-up')
+      .header('Authorization', `Bearer ${owner.token}`)
+      .json({ force: true })
+    assert.equal(bodyData<{ sent: number }>(forcedAgain).sent, 1)
+
+    assert.lengthOf(await DeadlineNotificationSend.query().where('itemId', item.id), 1)
+    assert.lengthOf(sent, 2)
+  })
+
+  test('skips future, checked, and useDeadline-off items', async ({ client, assert }) => {
+    const owner = await signupAndGetUser(client)
+    const list = await createDeadlineList(client, owner.token)
+    await createItem(client, owner.token, list.id, 'Future', deadlineIn({ minutes: 60 }))
+    const checked = await createItem(
+      client,
+      owner.token,
+      list.id,
+      'Checked',
+      deadlineIn({ minutes: -30 })
+    )
+    await client
+      .patch(`/api/v1/lists/${list.id}/items/${checked.id}`)
+      .header('Authorization', `Bearer ${owner.token}`)
+      .json({ checked: true })
+
+    const noDeadline = await createDeadlineList(client, owner.token, false, 'Off list')
+    await createItem(client, owner.token, noDeadline.id, 'Off list', deadlineIn({ minutes: -30 }))
+
+    await subscribe(client, owner.token, 'https://push.example.com/catch-up-skips')
+    const sent: { endpoint: string }[] = []
+    recordSends(sent)
+
+    const response = await client
+      .post('/api/v1/push/catch-up')
+      .header('Authorization', `Bearer ${owner.token}`)
+      .json({})
+    assert.equal(bodyData<{ sent: number }>(response).sent, 0)
+    assert.lengthOf(sent, 0)
+  })
+
+  test('is a no-op for a user with no lists, no deadline list, or no subscription', async ({
+    client,
+    assert,
+  }) => {
+    // A user id with no list memberships at all (every real signup is seeded with starter
+    // lists, so this branch is only reachable for an id that never joined anything).
+    assert.equal(await sendOverdueNotificationsForUser(999_999), 0)
+
+    const loner = await signupAndGetUser(client)
+    const noLists = await client
+      .post('/api/v1/push/catch-up')
+      .header('Authorization', `Bearer ${loner.token}`)
+      .json({})
+    assert.equal(bodyData<{ sent: number }>(noLists).sent, 0)
+
+    await createDeadlineList(client, loner.token, false, 'No deadline')
+    const noDeadlineList = await client
+      .post('/api/v1/push/catch-up')
+      .header('Authorization', `Bearer ${loner.token}`)
+      .json({})
+    assert.equal(bodyData<{ sent: number }>(noDeadlineList).sent, 0)
+
+    const list = await createDeadlineList(client, loner.token, true, 'Deadline list')
+    await createItem(client, loner.token, list.id, 'Overdue', deadlineIn({ minutes: -30 }))
+    const noSubscription = await client
+      .post('/api/v1/push/catch-up')
+      .header('Authorization', `Bearer ${loner.token}`)
+      .json({})
+    assert.equal(bodyData<{ sent: number }>(noSubscription).sent, 0)
+  })
+
+  test('targets only the requested owned subscription, and rejects a foreign one', async ({
+    client,
+    assert,
+  }) => {
+    const owner = await signupAndGetUser(client)
+    const list = await createDeadlineList(client, owner.token)
+    await createItem(client, owner.token, list.id, 'Overdue', deadlineIn({ minutes: -30 }))
+    const first = await subscribe(client, owner.token, 'https://push.example.com/device-one')
+    const second = await subscribe(client, owner.token, 'https://push.example.com/device-two')
+
+    const sent: { endpoint: string }[] = []
+    recordSends(sent)
+
+    const response = await client
+      .post('/api/v1/push/catch-up')
+      .header('Authorization', `Bearer ${owner.token}`)
+      .json({ subscriptionId: second.id })
+    assert.equal(bodyData<{ sent: number }>(response).sent, 1)
+    assert.deepEqual(
+      sent.map((subscription) => subscription.endpoint),
+      ['https://push.example.com/device-two']
+    )
+
+    const other = await signupAndGetUser(client)
+    const foreign = await subscribe(client, other.token, 'https://push.example.com/foreign')
+    const notFound = await client
+      .post('/api/v1/push/catch-up')
+      .header('Authorization', `Bearer ${owner.token}`)
+      .json({ subscriptionId: foreign.id })
+    assert.equal(notFound.status(), 404)
+    assert.notEqual(first.id, second.id)
+  })
+
+  test('logs and continues past a send failure', async ({ client, assert }) => {
+    const owner = await signupAndGetUser(client)
+    const list = await createDeadlineList(client, owner.token)
+    const item = await createItem(
+      client,
+      owner.token,
+      list.id,
+      'Flaky',
+      deadlineIn({ minutes: -30 })
+    )
+    await subscribe(client, owner.token, 'https://push.example.com/catch-up-flaky')
+
+    webpush.sendNotification = (async () => {
+      throw new Error('network blip')
+    }) as typeof webpush.sendNotification
+
+    const response = await client
+      .post('/api/v1/push/catch-up')
+      .header('Authorization', `Bearer ${owner.token}`)
+      .json({})
+    assert.equal(bodyData<{ sent: number }>(response).sent, 0)
+    assert.lengthOf(await DeadlineNotificationSend.query().where('itemId', item.id), 0)
   })
 })

@@ -1,8 +1,11 @@
 import type { HttpContext } from '@adonisjs/core/http'
 import db from '@adonisjs/lucid/services/db'
+import { DateTime } from 'luxon'
 import PushSetting from '#models/push_setting'
 import PushSubscription from '#models/push_subscription'
 import { subscribePushValidator } from '#validators/push_subscription'
+import { catchUpPushValidator } from '#validators/catch_up_push'
+import { sendOverdueNotificationsForUser } from '#services/deadline_notification_service'
 
 export default class PushSubscriptionsController {
   /** Public — the PWA needs this before the user is necessarily authenticated
@@ -62,5 +65,30 @@ export default class PushSubscriptionsController {
     await PushSubscription.query().where('id', params.id).where('userId', user.id).delete()
 
     return response.noContent()
+  }
+
+  /** User-triggered overdue catch-up (PLAN_38_PHASE_OVERDUE_NOTIFICATION_CATCHUP.md):
+   * the PWA's "remind me of overdue items" path, shared by the automatic
+   * on-open/enable pass and the manual Settings button. Sends to the caller's
+   * own subscriptions only (optionally just the device that asked), skipping
+   * anything already in the send log unless `force`. */
+  async catchUp({ auth, request, response }: HttpContext) {
+    const user = auth.getUserOrFail()
+    const { subscriptionId, force } = await request.validateUsing(catchUpPushValidator)
+
+    if (subscriptionId !== undefined) {
+      const subscription = await PushSubscription.query()
+        .where('id', subscriptionId)
+        .where('userId', user.id)
+        .first()
+      if (!subscription) return response.notFound({ message: 'Push subscription not found' })
+    }
+
+    const sent = await sendOverdueNotificationsForUser(user.id, DateTime.now(), {
+      ...(subscriptionId !== undefined ? { subscriptionId } : {}),
+      ...(force ? { force } : {}),
+    })
+
+    return response.ok({ data: { sent } })
   }
 }

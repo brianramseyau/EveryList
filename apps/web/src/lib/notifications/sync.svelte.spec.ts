@@ -4,18 +4,23 @@ vi.mock('@capacitor/core', () => ({ Capacitor: { isNativePlatform: vi.fn() } }))
 vi.mock('$lib/platform/desktop', () => ({ isDesktop: vi.fn() }));
 vi.mock('$lib/api/lists', () => ({ fetchLists: vi.fn() }));
 vi.mock('$lib/api/items', () => ({ fetchItems: vi.fn() }));
+vi.mock('$lib/api/client', () => ({ apiPost: vi.fn() }));
 vi.mock('./native', () => ({
 	requestNativeNotificationPermission: vi.fn(),
 	syncNativeDeadlineNotifications: vi.fn(),
+	notifyOverdueNativeDeadlineNotifications: vi.fn(),
 	cancelAllNativeDeadlineNotifications: vi.fn()
 }));
 vi.mock('./electron', () => ({
 	requestElectronNotificationPermission: vi.fn(),
 	syncElectronDeadlineNotifications: vi.fn(),
+	notifyOverdueElectronDeadlineNotifications: vi.fn(),
 	cancelAllElectronDeadlineNotifications: vi.fn()
 }));
 vi.mock('$lib/pwa/push', () => ({
 	isPushSupported: vi.fn(),
+	isSubscribed: vi.fn(),
+	getSubscriptionId: vi.fn(),
 	requestPermissionAndSubscribe: vi.fn(),
 	unsubscribe: vi.fn()
 }));
@@ -24,15 +29,20 @@ const { Capacitor } = await import('@capacitor/core');
 const { isDesktop } = await import('$lib/platform/desktop');
 const { fetchLists } = await import('$lib/api/lists');
 const { fetchItems } = await import('$lib/api/items');
+const { apiPost } = await import('$lib/api/client');
 const native = await import('./native');
 const electron = await import('./electron');
 const push = await import('$lib/pwa/push');
 const {
 	notificationPlatform,
 	resyncDeadlineNotifications,
+	catchUpDeadlineNotifications,
 	enableDeadlineNotifications,
 	disableDeadlineNotifications,
-	getDeadlineNotificationsPreference
+	getDeadlineNotificationsPreference,
+	getOverdueCatchUpPreference,
+	setOverdueCatchUpPreference,
+	shouldAutoCatchUpDeadlineNotifications
 } = await import('./sync');
 
 function reset() {
@@ -40,7 +50,11 @@ function reset() {
 	vi.mocked(Capacitor.isNativePlatform).mockReturnValue(false);
 	vi.mocked(isDesktop).mockReturnValue(false);
 	vi.mocked(push.isPushSupported).mockReturnValue(false);
+	vi.mocked(push.isSubscribed).mockReturnValue(false);
+	vi.mocked(push.getSubscriptionId).mockReturnValue(null);
+	vi.mocked(apiPost).mockResolvedValue({ sent: 0 });
 	window.localStorage.removeItem('everylist:deadline-notifications-enabled');
+	window.localStorage.removeItem('everylist:deadline-overdue-catchup');
 	Reflect.deleteProperty(window, 'everylistDesktop');
 }
 
@@ -245,5 +259,162 @@ describe('disableDeadlineNotifications', () => {
 describe('getDeadlineNotificationsPreference', () => {
 	it('defaults to false', () => {
 		expect(getDeadlineNotificationsPreference()).toBe(false);
+	});
+});
+
+describe('catchUpDeadlineNotifications', () => {
+	it('native automatic uses the shared 7-day window and returns the count', async () => {
+		vi.mocked(Capacitor.isNativePlatform).mockReturnValue(true);
+		vi.mocked(fetchLists).mockResolvedValue([{ id: 1, useDeadline: true }] as never);
+		vi.mocked(fetchItems).mockResolvedValue([{ id: 10 }] as never);
+		vi.mocked(native.notifyOverdueNativeDeadlineNotifications).mockResolvedValue(2);
+		const now = new Date(2026, 8, 5);
+
+		expect(await catchUpDeadlineNotifications({ now })).toBe(2);
+		expect(native.notifyOverdueNativeDeadlineNotifications).toHaveBeenCalledWith(
+			[{ id: 1, useDeadline: true }],
+			new Map([[1, [{ id: 10 }]]]),
+			now,
+			{ maxAgeDays: 7 }
+		);
+	});
+
+	it('native manual forces and ignores the window', async () => {
+		vi.mocked(Capacitor.isNativePlatform).mockReturnValue(true);
+		vi.mocked(fetchLists).mockResolvedValue([]);
+		vi.mocked(native.notifyOverdueNativeDeadlineNotifications).mockResolvedValue(0);
+		const now = new Date(2026, 8, 5);
+
+		await catchUpDeadlineNotifications({ manual: true, now });
+
+		expect(native.notifyOverdueNativeDeadlineNotifications).toHaveBeenCalledWith(
+			[],
+			new Map(),
+			now,
+			{ force: true }
+		);
+	});
+
+	it('electron uses the desktop scheduler', async () => {
+		vi.mocked(isDesktop).mockReturnValue(true);
+		vi.mocked(fetchLists).mockResolvedValue([]);
+		vi.mocked(electron.notifyOverdueElectronDeadlineNotifications).mockReturnValue(1);
+
+		expect(await catchUpDeadlineNotifications()).toBe(1);
+		expect(electron.notifyOverdueElectronDeadlineNotifications).toHaveBeenCalled();
+	});
+
+	it('electron manual forces and ignores the window', async () => {
+		vi.mocked(isDesktop).mockReturnValue(true);
+		vi.mocked(fetchLists).mockResolvedValue([]);
+		vi.mocked(electron.notifyOverdueElectronDeadlineNotifications).mockReturnValue(0);
+		const now = new Date(2026, 8, 5);
+
+		await catchUpDeadlineNotifications({ manual: true, now });
+
+		expect(electron.notifyOverdueElectronDeadlineNotifications).toHaveBeenCalledWith(
+			[],
+			new Map(),
+			now,
+			{ force: true }
+		);
+	});
+
+	it('web posts to the catch-up endpoint for this device, returning the sent count', async () => {
+		vi.mocked(push.isPushSupported).mockReturnValue(true);
+		vi.mocked(push.isSubscribed).mockReturnValue(true);
+		vi.mocked(push.getSubscriptionId).mockReturnValue(7);
+		vi.mocked(apiPost).mockResolvedValue({ sent: 3 });
+
+		expect(await catchUpDeadlineNotifications({ manual: true })).toBe(3);
+		expect(apiPost).toHaveBeenCalledWith('/api/v1/push/catch-up', {
+			subscriptionId: 7,
+			force: true
+		});
+	});
+
+	it('web automatic sends force false', async () => {
+		vi.mocked(push.isPushSupported).mockReturnValue(true);
+		vi.mocked(push.isSubscribed).mockReturnValue(true);
+		vi.mocked(push.getSubscriptionId).mockReturnValue(null);
+
+		await catchUpDeadlineNotifications();
+
+		expect(apiPost).toHaveBeenCalledWith('/api/v1/push/catch-up', {
+			subscriptionId: undefined,
+			force: false
+		});
+	});
+
+	it('web is a no-op when this device is not subscribed', async () => {
+		vi.mocked(push.isPushSupported).mockReturnValue(true);
+		vi.mocked(push.isSubscribed).mockReturnValue(false);
+
+		expect(await catchUpDeadlineNotifications()).toBe(0);
+		expect(apiPost).not.toHaveBeenCalled();
+	});
+
+	it('unsupported is a no-op', async () => {
+		expect(await catchUpDeadlineNotifications()).toBe(0);
+	});
+});
+
+describe('overdue catch-up preference', () => {
+	it('defaults on', () => {
+		expect(getOverdueCatchUpPreference()).toBe(true);
+	});
+
+	it('persists an explicit off and back on', () => {
+		setOverdueCatchUpPreference(false);
+		expect(getOverdueCatchUpPreference()).toBe(false);
+		expect(window.localStorage.getItem('everylist:deadline-overdue-catchup')).toBe('off');
+
+		setOverdueCatchUpPreference(true);
+		expect(getOverdueCatchUpPreference()).toBe(true);
+	});
+
+	it('shouldAutoCatchUp requires a logged-in user, notifications on, and this sub-setting on', () => {
+		expect(shouldAutoCatchUpDeadlineNotifications(false)).toBe(false);
+
+		expect(shouldAutoCatchUpDeadlineNotifications(true)).toBe(false);
+
+		window.localStorage.setItem('everylist:deadline-notifications-enabled', 'on');
+		expect(shouldAutoCatchUpDeadlineNotifications(true)).toBe(true);
+
+		setOverdueCatchUpPreference(false);
+		expect(shouldAutoCatchUpDeadlineNotifications(true)).toBe(false);
+	});
+});
+
+describe('enableDeadlineNotifications catch-up', () => {
+	it('runs one automatic catch-up after enabling when the sub-setting is on', async () => {
+		vi.mocked(Capacitor.isNativePlatform).mockReturnValue(true);
+		vi.mocked(native.requestNativeNotificationPermission).mockResolvedValue(true);
+		vi.mocked(fetchLists).mockResolvedValue([]);
+
+		expect(await enableDeadlineNotifications()).toBe(true);
+		expect(native.notifyOverdueNativeDeadlineNotifications).toHaveBeenCalled();
+	});
+
+	it('does not run a catch-up when the sub-setting is off', async () => {
+		vi.mocked(Capacitor.isNativePlatform).mockReturnValue(true);
+		vi.mocked(native.requestNativeNotificationPermission).mockResolvedValue(true);
+		vi.mocked(fetchLists).mockResolvedValue([]);
+		setOverdueCatchUpPreference(false);
+
+		expect(await enableDeadlineNotifications()).toBe(true);
+		expect(native.notifyOverdueNativeDeadlineNotifications).not.toHaveBeenCalled();
+	});
+
+	it('stays enabled when the catch-up itself fails', async () => {
+		vi.mocked(Capacitor.isNativePlatform).mockReturnValue(true);
+		vi.mocked(native.requestNativeNotificationPermission).mockResolvedValue(true);
+		vi.mocked(fetchLists).mockResolvedValue([]);
+		vi.mocked(native.notifyOverdueNativeDeadlineNotifications).mockRejectedValue(
+			new Error('network down')
+		);
+
+		expect(await enableDeadlineNotifications()).toBe(true);
+		expect(getDeadlineNotificationsPreference()).toBe(true);
 	});
 });

@@ -32,11 +32,13 @@ const { updateItem } = await import('$lib/api/items');
 const {
 	requestNativeNotificationPermission,
 	syncNativeDeadlineNotifications,
+	notifyOverdueNativeDeadlineNotifications,
 	cancelAllNativeDeadlineNotifications,
 	cancelDeadlineNotification,
 	registerNativeDeadlineActionTypes,
 	listenForNativeDeadlineActions
 } = await import('./native');
+const { getHandledDeadlines, markHandled, resetHandledForTesting } = await import('./handled');
 
 function makeList(overrides: Partial<ListDto> = {}): ListDto {
 	return {
@@ -75,6 +77,7 @@ function makeItem(overrides: Partial<ItemDto> = {}): ItemDto {
 
 afterEach(() => {
 	vi.clearAllMocks();
+	resetHandledForTesting();
 });
 
 describe('requestNativeNotificationPermission', () => {
@@ -239,6 +242,112 @@ describe('syncNativeDeadlineNotifications', () => {
 			'Scheduled inexactly'
 		);
 		consoleWarn.mockRestore();
+	});
+
+	it('records scheduled items in the handled ledger and prunes ones no longer present', async () => {
+		vi.mocked(LocalNotifications.getPending).mockResolvedValue({ notifications: [] });
+		markHandled(99, '2026-01-01');
+		const list = makeList();
+		const item = makeItem({ id: 1 });
+
+		await syncNativeDeadlineNotifications([list], new Map([[1, [item]]]), now);
+
+		expect(getHandledDeadlines()).toEqual({ 1: '2026-09-06T09:00' });
+	});
+});
+
+describe('notifyOverdueNativeDeadlineNotifications', () => {
+	const now = new Date(2026, 8, 5, 12, 0);
+
+	beforeEach(() => {
+		resetHandledForTesting();
+		vi.mocked(LocalNotifications.schedule).mockResolvedValue({ notifications: [] });
+	});
+
+	it('schedules an overdue unhandled item immediately and records it', async () => {
+		const list = makeList();
+		const item = makeItem({ id: 1, deadline: '2026-09-05T11:00' });
+
+		const count = await notifyOverdueNativeDeadlineNotifications(
+			[list],
+			new Map([[1, [item]]]),
+			now,
+			{ maxAgeDays: 7 }
+		);
+
+		expect(count).toBe(1);
+		expect(LocalNotifications.schedule).toHaveBeenCalledWith({
+			notifications: [
+				{
+					id: 1,
+					title: 'Return library book',
+					body: '',
+					schedule: { at: new Date(now.getTime() + 1000) },
+					actionTypeId: 'deadline',
+					extra: {
+						listId: 1,
+						itemId: 1,
+						source: 'deadline',
+						deadline: '2026-09-05T11:00'
+					}
+				}
+			]
+		});
+		expect(getHandledDeadlines()).toEqual({ 1: '2026-09-05T11:00' });
+	});
+
+	it('skips an item already handled for the same deadline', async () => {
+		markHandled(1, '2026-09-05T11:00');
+		const item = makeItem({ id: 1, deadline: '2026-09-05T11:00' });
+
+		const count = await notifyOverdueNativeDeadlineNotifications(
+			[makeList()],
+			new Map([[1, [item]]]),
+			now,
+			{ maxAgeDays: 7 }
+		);
+
+		expect(count).toBe(0);
+		expect(LocalNotifications.schedule).not.toHaveBeenCalled();
+	});
+
+	it('re-notifies a handled item when forced', async () => {
+		markHandled(1, '2026-09-05T11:00');
+		const item = makeItem({ id: 1, deadline: '2026-09-05T11:00' });
+
+		const count = await notifyOverdueNativeDeadlineNotifications(
+			[makeList()],
+			new Map([[1, [item]]]),
+			now,
+			{ force: true }
+		);
+
+		expect(count).toBe(1);
+	});
+
+	it('skips items older than the max age window', async () => {
+		const item = makeItem({ id: 1, deadline: '2026-08-20T11:00' });
+
+		const count = await notifyOverdueNativeDeadlineNotifications(
+			[makeList()],
+			new Map([[1, [item]]]),
+			now,
+			{ maxAgeDays: 7 }
+		);
+
+		expect(count).toBe(0);
+	});
+
+	it('defaults to no age window when no options are given', async () => {
+		const item = makeItem({ id: 1, deadline: '2026-08-20T11:00' });
+
+		const count = await notifyOverdueNativeDeadlineNotifications(
+			[makeList()],
+			new Map([[1, [item]]]),
+			now
+		);
+
+		expect(count).toBe(1);
 	});
 });
 

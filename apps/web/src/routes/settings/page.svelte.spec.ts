@@ -44,8 +44,11 @@ vi.mock('$lib/platform/desktop-update', () => ({
 vi.mock('$lib/notifications/sync', () => ({
 	notificationPlatform: vi.fn().mockReturnValue('unsupported'),
 	getDeadlineNotificationsPreference: vi.fn().mockReturnValue(false),
+	getOverdueCatchUpPreference: vi.fn().mockReturnValue(true),
+	setOverdueCatchUpPreference: vi.fn(),
 	enableDeadlineNotifications: vi.fn(),
-	disableDeadlineNotifications: vi.fn()
+	disableDeadlineNotifications: vi.fn(),
+	catchUpDeadlineNotifications: vi.fn().mockResolvedValue(0)
 }));
 
 const { goto } = await import('$app/navigation');
@@ -62,8 +65,11 @@ const { checkForDesktopUpdate } = await import('$lib/platform/desktop-update');
 const {
 	notificationPlatform,
 	getDeadlineNotificationsPreference,
+	getOverdueCatchUpPreference,
+	setOverdueCatchUpPreference,
 	enableDeadlineNotifications,
-	disableDeadlineNotifications
+	disableDeadlineNotifications,
+	catchUpDeadlineNotifications
 } = await import('$lib/notifications/sync');
 const SettingsPage = (await import('./+page.svelte')).default;
 
@@ -108,6 +114,9 @@ describe('Settings +page.svelte', () => {
 		vi.mocked(desktopInfo).mockReturnValue(null);
 		vi.mocked(notificationPlatform).mockReturnValue('unsupported');
 		vi.mocked(getDeadlineNotificationsPreference).mockReturnValue(false);
+		vi.mocked(getOverdueCatchUpPreference).mockReturnValue(true);
+		vi.mocked(catchUpDeadlineNotifications).mockResolvedValue(0);
+		window.localStorage.removeItem('everylist:deadline-overdue-catchup');
 		// Runs after the Capacitor platform mock is reset back to 'web' above — clearToken's
 		// native-auth-mirror path calls Capacitor.registerPlugin() when the platform reads
 		// 'android', which this suite's @capacitor/core mock doesn't implement.
@@ -848,6 +857,161 @@ describe('Settings +page.svelte', () => {
 						.getByRole('radio', { name: 'Off' })
 				)
 				.toBeChecked();
+		});
+
+		it('hides the overdue catch-up sub-setting while notifications are off', async () => {
+			vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 500 }));
+			vi.mocked(notificationPlatform).mockReturnValue('web');
+			vi.mocked(getDeadlineNotificationsPreference).mockReturnValue(false);
+
+			render(SettingsPage);
+
+			await expect
+				.element(page.getByRole('radiogroup', { name: 'Deadline notifications' }))
+				.toBeInTheDocument();
+			await expect
+				.element(
+					page.getByRole('radiogroup', {
+						name: 'Remind me of overdue items when I open the app'
+					})
+				)
+				.not.toBeInTheDocument();
+		});
+
+		it('shows the overdue catch-up sub-setting with the persisted value when notifications are on', async () => {
+			vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 500 }));
+			vi.mocked(notificationPlatform).mockReturnValue('web');
+			vi.mocked(getDeadlineNotificationsPreference).mockReturnValue(true);
+			vi.mocked(getOverdueCatchUpPreference).mockReturnValue(false);
+
+			render(SettingsPage);
+
+			await expect
+				.element(
+					page
+						.getByRole('radiogroup', {
+							name: 'Remind me of overdue items when I open the app'
+						})
+						.getByRole('radio', { name: 'Off' })
+				)
+				.toBeChecked();
+			await expect
+				.element(page.getByRole('button', { name: 'Send overdue reminders' }))
+				.not.toBeInTheDocument();
+		});
+
+		it('turning the overdue catch-up sub-setting off persists it and hides the manual button', async () => {
+			vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 500 }));
+			vi.mocked(notificationPlatform).mockReturnValue('web');
+			vi.mocked(getDeadlineNotificationsPreference).mockReturnValue(true);
+			vi.mocked(getOverdueCatchUpPreference).mockReturnValue(true);
+
+			render(SettingsPage);
+			await page
+				.getByRole('radiogroup', { name: 'Remind me of overdue items when I open the app' })
+				.getByRole('radio', { name: 'Off' })
+				.click();
+
+			expect(setOverdueCatchUpPreference).toHaveBeenCalledWith(false);
+			await expect
+				.element(page.getByRole('button', { name: 'Send overdue reminders' }))
+				.not.toBeInTheDocument();
+		});
+
+		it('sends overdue reminders on demand and reports the count', async () => {
+			vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 500 }));
+			vi.mocked(notificationPlatform).mockReturnValue('web');
+			vi.mocked(getDeadlineNotificationsPreference).mockReturnValue(true);
+			vi.mocked(getOverdueCatchUpPreference).mockReturnValue(true);
+			vi.mocked(catchUpDeadlineNotifications).mockResolvedValue(2);
+
+			render(SettingsPage);
+			await page.getByRole('button', { name: 'Send overdue reminders' }).click();
+
+			expect(catchUpDeadlineNotifications).toHaveBeenCalledWith({ manual: true });
+			await expect.element(page.getByText('Sent 2 reminders.')).toBeInTheDocument();
+		});
+
+		it('reports when there is nothing overdue to remind about', async () => {
+			vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 500 }));
+			vi.mocked(notificationPlatform).mockReturnValue('web');
+			vi.mocked(getDeadlineNotificationsPreference).mockReturnValue(true);
+			vi.mocked(getOverdueCatchUpPreference).mockReturnValue(true);
+			vi.mocked(catchUpDeadlineNotifications).mockResolvedValue(0);
+
+			render(SettingsPage);
+			await page.getByRole('button', { name: 'Send overdue reminders' }).click();
+
+			await expect
+				.element(page.getByText('No overdue items to remind you about.'))
+				.toBeInTheDocument();
+		});
+
+		it('shows an error when sending overdue reminders fails', async () => {
+			vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 500 }));
+			vi.mocked(notificationPlatform).mockReturnValue('web');
+			vi.mocked(getDeadlineNotificationsPreference).mockReturnValue(true);
+			vi.mocked(getOverdueCatchUpPreference).mockReturnValue(true);
+			vi.mocked(catchUpDeadlineNotifications).mockRejectedValue(new Error('network down'));
+
+			render(SettingsPage);
+			await page.getByRole('button', { name: 'Send overdue reminders' }).click();
+
+			await expect
+				.element(page.getByText("Couldn't send reminders", { exact: false }))
+				.toBeInTheDocument();
+		});
+
+		it('turning the overdue catch-up sub-setting on persists it and reveals the manual button', async () => {
+			vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 500 }));
+			vi.mocked(notificationPlatform).mockReturnValue('web');
+			vi.mocked(getDeadlineNotificationsPreference).mockReturnValue(true);
+			vi.mocked(getOverdueCatchUpPreference).mockReturnValue(false);
+
+			render(SettingsPage);
+			await page
+				.getByRole('radiogroup', { name: 'Remind me of overdue items when I open the app' })
+				.getByRole('radio', { name: 'On' })
+				.click();
+
+			expect(setOverdueCatchUpPreference).toHaveBeenCalledWith(true);
+			await expect
+				.element(page.getByRole('button', { name: 'Send overdue reminders' }))
+				.toBeInTheDocument();
+		});
+
+		it('reports a single reminder with singular wording', async () => {
+			vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 500 }));
+			vi.mocked(notificationPlatform).mockReturnValue('web');
+			vi.mocked(getDeadlineNotificationsPreference).mockReturnValue(true);
+			vi.mocked(getOverdueCatchUpPreference).mockReturnValue(true);
+			vi.mocked(catchUpDeadlineNotifications).mockResolvedValue(1);
+
+			render(SettingsPage);
+			await page.getByRole('button', { name: 'Send overdue reminders' }).click();
+
+			await expect.element(page.getByText('Sent 1 reminder.')).toBeInTheDocument();
+		});
+
+		it('shows a sending state while the request is in flight', async () => {
+			vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 500 }));
+			vi.mocked(notificationPlatform).mockReturnValue('web');
+			vi.mocked(getDeadlineNotificationsPreference).mockReturnValue(true);
+			vi.mocked(getOverdueCatchUpPreference).mockReturnValue(true);
+			let resolveCatchUp!: (count: number) => void;
+			vi.mocked(catchUpDeadlineNotifications).mockReturnValue(
+				new Promise<number>((resolve) => {
+					resolveCatchUp = resolve;
+				})
+			);
+
+			render(SettingsPage);
+			await page.getByRole('button', { name: 'Send overdue reminders' }).click();
+
+			await expect.element(page.getByRole('button', { name: 'Sending…' })).toBeInTheDocument();
+
+			resolveCatchUp(1);
+			await expect.element(page.getByText('Sent 1 reminder.')).toBeInTheDocument();
 		});
 	});
 

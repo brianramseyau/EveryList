@@ -8,6 +8,7 @@ vi.mock('$lib/api/client', () => ({
 
 const { apiGet, apiPost, apiDelete } = await import('$lib/api/client');
 const {
+	getSubscriptionId,
 	isPushSupported,
 	isSubscribed,
 	requestPermissionAndSubscribe,
@@ -85,6 +86,7 @@ describe('requestPermissionAndSubscribe', () => {
 			auth: 'auth-key'
 		});
 		expect(isSubscribed()).toBe(true);
+		expect(getSubscriptionId()).toBe(42);
 	});
 
 	it('is a no-op when permission is denied', async () => {

@@ -26,6 +26,12 @@ export function isPushSupported(): boolean {
 	);
 }
 
+/** This device's stored server-side subscription id, if subscribed — used by
+ * the deadline catch-up call to target only the device the user is holding. */
+export function getSubscriptionId(): number | null {
+	return storedSubscriptionId();
+}
+
 /** True once this device holds a subscription id from a prior successful
  * `requestPermissionAndSubscribe()` call — the Settings toggle's initial
  * state. Doesn't re-verify against the browser's actual `PushSubscription`;

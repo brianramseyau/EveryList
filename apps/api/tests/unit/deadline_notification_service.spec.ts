@@ -2,6 +2,8 @@ import { test } from '@japa/runner'
 import { DateTime } from 'luxon'
 import {
   isNotificationDue,
+  isOverdueDeadline,
+  isWithinCatchUpWindow,
   notificationBody,
   nowLocalMinuteIso,
   todayLocalIso,
@@ -76,6 +78,36 @@ test.group('isNotificationDue', () => {
     const now = DateTime.fromISO('2026-09-05T09:00:00')
     assert.isFalse(isNotificationDue('2026-09-06', now))
     assert.isFalse(isNotificationDue('2026-09-04', now))
+  })
+})
+
+test.group('isOverdueDeadline', () => {
+  test('datetime deadline: overdue at and after its minute, not before', ({ assert }) => {
+    const now = DateTime.fromISO('2026-09-05T14:30:00')
+    assert.isTrue(isOverdueDeadline('2026-09-05T14:30', now))
+    assert.isTrue(isOverdueDeadline('2026-09-05T11:00', now))
+    assert.isFalse(isOverdueDeadline('2026-09-05T14:31', now))
+  })
+
+  test('date-only deadline: overdue the next day, not on its own day', ({ assert }) => {
+    const now = DateTime.fromISO('2026-09-05T23:00:00')
+    assert.isFalse(isOverdueDeadline('2026-09-05', now))
+    assert.isTrue(isOverdueDeadline('2026-09-04', now))
+  })
+})
+
+test.group('isWithinCatchUpWindow', () => {
+  test('datetime deadline: inclusive of the floor, excluded before it', ({ assert }) => {
+    const now = DateTime.fromISO('2026-09-10T12:00:00')
+    assert.isTrue(isWithinCatchUpWindow('2026-09-03T12:00', now, 7))
+    assert.isTrue(isWithinCatchUpWindow('2026-09-09T12:00', now, 7))
+    assert.isFalse(isWithinCatchUpWindow('2026-09-03T11:59', now, 7))
+  })
+
+  test('date-only deadline: inclusive of the floor day, excluded before it', ({ assert }) => {
+    const now = DateTime.fromISO('2026-09-10T12:00:00')
+    assert.isTrue(isWithinCatchUpWindow('2026-09-03', now, 7))
+    assert.isFalse(isWithinCatchUpWindow('2026-09-02', now, 7))
   })
 })
 

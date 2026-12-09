@@ -642,6 +642,12 @@ const routes = {
     tokens: [{"old":"/api/v1/push/subscriptions/:id","type":0,"val":"api","end":""},{"old":"/api/v1/push/subscriptions/:id","type":0,"val":"v1","end":""},{"old":"/api/v1/push/subscriptions/:id","type":0,"val":"push","end":""},{"old":"/api/v1/push/subscriptions/:id","type":0,"val":"subscriptions","end":""},{"old":"/api/v1/push/subscriptions/:id","type":1,"val":"id","end":""}],
     types: placeholder as Registry['push.push_subscriptions.destroy']['types'],
   },
+  'push.push_subscriptions.catch_up': {
+    methods: ["POST"],
+    pattern: '/api/v1/push/catch-up',
+    tokens: [{"old":"/api/v1/push/catch-up","type":0,"val":"api","end":""},{"old":"/api/v1/push/catch-up","type":0,"val":"v1","end":""},{"old":"/api/v1/push/catch-up","type":0,"val":"push","end":""},{"old":"/api/v1/push/catch-up","type":0,"val":"catch-up","end":""}],
+    types: placeholder as Registry['push.push_subscriptions.catch_up']['types'],
+  },
 } as const satisfies Record<string, AdonisEndpoint>
 
 export { routes }

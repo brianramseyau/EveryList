@@ -1,7 +1,8 @@
 import { DateTime } from 'luxon'
 import logger from '@adonisjs/core/services/logger'
-import { notificationBody } from '@everylist/shared'
+import { DEADLINE_CATCH_UP_MAX_AGE_DAYS, notificationBody } from '@everylist/shared'
 import Item from '#models/item'
+import List from '#models/list'
 import ListMember from '#models/list_member'
 import PushSubscription from '#models/push_subscription'
 import DeadlineNotificationSend from '#models/deadline_notification_send'
@@ -126,4 +127,134 @@ export async function sendDueDeadlineNotifications(now: DateTime = DateTime.now(
       }
     }
   }
+}
+
+/**
+ * True once a deadline has actually passed — broader than `isNotificationDue`
+ * (which is only the narrow window during which the periodic scheduler sends).
+ * A date-only deadline is overdue the day after its date, matching web's
+ * `isOverdue`. Used by the catch-up path so items whose notification was never
+ * delivered (reset/reinstall, server down, created elsewhere) can still surface.
+ */
+export function isOverdueDeadline(deadline: string, now: DateTime): boolean {
+  if (hasTime(deadline)) return deadline <= nowLocalMinuteIso(now)
+  return deadline < todayLocalIso(now)
+}
+
+/** Whether an overdue deadline is recent enough for an *automatic* catch-up —
+ * `maxAgeDays` back from `now`, inclusive. See `DEADLINE_CATCH_UP_MAX_AGE_DAYS`. */
+export function isWithinCatchUpWindow(
+  deadline: string,
+  now: DateTime,
+  maxAgeDays: number
+): boolean {
+  const floor = now.minus({ days: maxAgeDays })
+  if (hasTime(deadline)) return deadline >= nowLocalMinuteIso(floor)
+  return deadline >= todayLocalIso(floor)
+}
+
+export interface CatchUpOptions {
+  /** Limit the send to one of the caller's own subscriptions (the device that
+   * asked) instead of buzzing every device they own. */
+  subscriptionId?: number
+  /** The explicit "Send overdue reminders" action: ignore the send log and the
+   * automatic age window, re-sending every overdue item. */
+  force?: boolean
+}
+
+/**
+ * User-triggered counterpart to `sendDueDeadlineNotifications` (PLAN_38):
+ * notifies the given user's Web Push subscriptions for every unchecked item on
+ * one of their deadline-enabled lists whose deadline is due now or already
+ * past. Non-forced (automatic/enable-time) calls skip items already recorded in
+ * `deadline_notification_sends` and anything older than the shared catch-up
+ * window, so a long backlog can't storm. Forced calls re-send and update the
+ * send row rather than adding a second one (the unique index is per
+ * item+subscription). Returns how many pushes were sent.
+ */
+export async function sendOverdueNotificationsForUser(
+  userId: number,
+  now: DateTime = DateTime.now(),
+  options: CatchUpOptions = {}
+): Promise<number> {
+  const { subscriptionId, force = false } = options
+
+  const members = await ListMember.query().where('userId', userId).whereNotNull('acceptedAt')
+  if (members.length === 0) return 0
+
+  const lists = await List.query()
+    .whereIn(
+      'id',
+      members.map((member) => member.listId)
+    )
+    .where('useDeadline', true)
+  if (lists.length === 0) return 0
+
+  const subscriptionQuery = PushSubscription.query().where('userId', userId)
+  if (subscriptionId !== undefined) subscriptionQuery.where('id', subscriptionId)
+  const subscriptions = await subscriptionQuery
+  if (subscriptions.length === 0) return 0
+
+  const candidates = await Item.query()
+    .whereIn(
+      'listId',
+      lists.map((list) => list.id)
+    )
+    .whereNull('deletedAt')
+    .where('checked', false)
+    .whereNotNull('deadline')
+
+  const items = candidates.filter((item) => {
+    const deadline = item.deadline!
+    if (!isNotificationDue(deadline, now) && !isOverdueDeadline(deadline, now)) return false
+    if (!force && !isWithinCatchUpWindow(deadline, now, DEADLINE_CATCH_UP_MAX_AGE_DAYS))
+      return false
+    return true
+  })
+
+  let sent = 0
+  for (const item of items) {
+    const subscriptionIds = subscriptions.map((subscription) => subscription.id)
+    const alreadySentIds = new Set<number>()
+    if (!force) {
+      const alreadySent = await DeadlineNotificationSend.query()
+        .where('itemId', item.id)
+        .whereIn('pushSubscriptionId', subscriptionIds)
+      for (const send of alreadySent) alreadySentIds.add(send.pushSubscriptionId)
+    }
+
+    for (const subscription of subscriptions) {
+      if (alreadySentIds.has(subscription.id)) continue
+
+      try {
+        await sendPush(subscription, {
+          title: item.name,
+          body: notificationBody(item.notes),
+          itemId: item.id,
+          listId: item.listId,
+          deadline: item.deadline!,
+        })
+        if (force) {
+          await DeadlineNotificationSend.updateOrCreate(
+            { itemId: item.id, pushSubscriptionId: subscription.id },
+            { sentAt: now }
+          )
+        } else {
+          await DeadlineNotificationSend.create({
+            itemId: item.id,
+            pushSubscriptionId: subscription.id,
+            sentAt: now,
+          })
+        }
+        sent += 1
+      } catch (error) {
+        logger.error(
+          { err: error, itemId: item.id, subscriptionId: subscription.id },
+          'failed to send overdue deadline notification'
+        )
+      }
+    }
+  }
+
+  return sent
 }

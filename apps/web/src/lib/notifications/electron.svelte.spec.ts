@@ -2,9 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ItemDto, ListDto } from '@everylist/shared';
 import {
 	cancelAllElectronDeadlineNotifications,
+	notifyOverdueElectronDeadlineNotifications,
 	requestElectronNotificationPermission,
 	syncElectronDeadlineNotifications
 } from './electron';
+import { getHandledDeadlines, markHandled, resetHandledForTesting } from './handled';
 
 function makeList(overrides: Partial<ListDto> = {}): ListDto {
 	return {
@@ -47,6 +49,7 @@ beforeEach(() => {
 
 afterEach(() => {
 	cancelAllElectronDeadlineNotifications();
+	resetHandledForTesting();
 	vi.useRealTimers();
 	vi.unstubAllGlobals();
 	vi.clearAllMocks();
@@ -162,5 +165,74 @@ describe('cancelAllElectronDeadlineNotifications', () => {
 
 		vi.advanceTimersByTime(10 * 60 * 1000);
 		expect(NotificationSpy).not.toHaveBeenCalled();
+	});
+});
+
+describe('notifyOverdueElectronDeadlineNotifications', () => {
+	const now = new Date(2026, 8, 5, 12, 0);
+
+	it('shows a notification immediately for an overdue unhandled item and records it', () => {
+		const NotificationSpy = vi.fn();
+		vi.stubGlobal('Notification', NotificationSpy);
+		const item = makeItem({ id: 1, deadline: '2026-09-05T11:00' });
+
+		const count = notifyOverdueElectronDeadlineNotifications(
+			[makeList()],
+			new Map([[1, [item]]]),
+			now,
+			{ maxAgeDays: 7 }
+		);
+
+		expect(count).toBe(1);
+		expect(NotificationSpy).toHaveBeenCalledWith('Return library book', { body: '' });
+		expect(getHandledDeadlines()).toEqual({ 1: '2026-09-05T11:00' });
+	});
+
+	it('skips an item already handled for the same deadline', () => {
+		const NotificationSpy = vi.fn();
+		vi.stubGlobal('Notification', NotificationSpy);
+		markHandled(1, '2026-09-05T11:00');
+		const item = makeItem({ id: 1, deadline: '2026-09-05T11:00' });
+
+		const count = notifyOverdueElectronDeadlineNotifications(
+			[makeList()],
+			new Map([[1, [item]]]),
+			now,
+			{ maxAgeDays: 7 }
+		);
+
+		expect(count).toBe(0);
+		expect(NotificationSpy).not.toHaveBeenCalled();
+	});
+
+	it('re-notifies a handled item when forced', () => {
+		const NotificationSpy = vi.fn();
+		vi.stubGlobal('Notification', NotificationSpy);
+		markHandled(1, '2026-09-05T11:00');
+		const item = makeItem({ id: 1, deadline: '2026-09-05T11:00' });
+
+		const count = notifyOverdueElectronDeadlineNotifications(
+			[makeList()],
+			new Map([[1, [item]]]),
+			now,
+			{ force: true }
+		);
+
+		expect(count).toBe(1);
+		expect(NotificationSpy).toHaveBeenCalledOnce();
+	});
+
+	it('defaults to no age window when no options are given', () => {
+		const NotificationSpy = vi.fn();
+		vi.stubGlobal('Notification', NotificationSpy);
+		const item = makeItem({ id: 1, deadline: '2026-08-20T11:00' });
+
+		const count = notifyOverdueElectronDeadlineNotifications(
+			[makeList()],
+			new Map([[1, [item]]]),
+			now
+		);
+
+		expect(count).toBe(1);
 	});
 });

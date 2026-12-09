@@ -9,7 +9,13 @@ import { Capacitor } from '@capacitor/core';
 import { LocalNotifications } from '@capacitor/local-notifications';
 /* v8 ignore stop */
 import { updateItem } from '$lib/api/items';
-import { computeScheduledDeadlines } from './scheduled-deadlines';
+import {
+	computeOverduePendingDeadlines,
+	computeScheduledDeadlines,
+	type CatchUpOptions,
+	type ScheduledDeadlineNotification
+} from './scheduled-deadlines';
+import { getHandledDeadlines, markHandled, pruneHandled } from './handled';
 
 /** The native handoff for dismissing an already-*shown* deadline notification (Android-only —
  * see `cancelDeadlineNotification`'s doc comment for why `LocalNotifications.cancel()` alone
@@ -100,7 +106,63 @@ export async function syncNativeDeadlineNotifications(
 		await LocalNotifications.cancel({ notifications: toCancel.map(({ id }) => ({ id })) });
 	}
 
-	if (due.length === 0) return;
+	if (due.length > 0) {
+		await scheduleNativeNotifications(due);
+		for (const notification of due) {
+			markHandled(notification.itemId, notification.deadline);
+		}
+	}
+	pruneHandled(liveItemIds(itemsByListId));
+}
+
+/**
+ * Notifies for unchecked items whose deadline has already passed and that this
+ * device hasn't already scheduled or shown (PLAN_38). Schedules each
+ * immediately (now + 1s) rather than at its past trigger time, and records it
+ * in the handled ledger so a later automatic pass won't repeat it.
+ *
+ * `options.force` is the explicit "Send overdue reminders" action: it ignores
+ * the ledger and the age window. Otherwise the caller passes
+ * `maxAgeDays` so a long backlog only surfaces recent misses. Returns how many
+ * notifications were scheduled.
+ */
+export async function notifyOverdueNativeDeadlineNotifications(
+	lists: ListDto[],
+	itemsByListId: Map<number, ItemDto[]>,
+	now: Date = new Date(),
+	options: CatchUpOptions = {}
+): Promise<number> {
+	const overdue = computeOverduePendingDeadlines(
+		lists,
+		itemsByListId,
+		getHandledDeadlines(),
+		now,
+		options
+	);
+	if (overdue.length === 0) return 0;
+
+	const at = new Date(now.getTime() + 1000);
+	await scheduleNativeNotifications(overdue, () => at);
+	for (const notification of overdue) {
+		markHandled(notification.itemId, notification.deadline);
+	}
+	return overdue.length;
+}
+
+function liveItemIds(itemsByListId: Map<number, ItemDto[]>): Set<number> {
+	const ids = new Set<number>();
+	for (const items of itemsByListId.values()) {
+		for (const item of items) ids.add(item.id);
+	}
+	return ids;
+}
+
+/** Shared scheduling step for both the future-deadline sync and the overdue
+ * catch-up — same notification shape, only the trigger instant differs. */
+async function scheduleNativeNotifications(
+	notifications: ScheduledDeadlineNotification[],
+	at: (notification: ScheduledDeadlineNotification) => Date = (notification) => notification.at
+): Promise<void> {
 	// Android's plugin looks up this batch's `actionTypeId` synchronously while building each
 	// notification and, with no try/catch around its scheduling loop, an unregistered type
 	// throws and aborts the *entire* batch — not just one notification. registerActionTypes is
@@ -111,11 +173,11 @@ export async function syncNativeDeadlineNotifications(
 	// regardless of what the caller already did.
 	await registerNativeDeadlineActionTypes();
 	const result = await LocalNotifications.schedule({
-		notifications: due.map((notification) => ({
+		notifications: notifications.map((notification) => ({
 			id: notification.itemId,
 			title: notification.title,
 			body: notification.body,
-			schedule: { at: notification.at },
+			schedule: { at: at(notification) },
 			actionTypeId: ACTION_TYPE_ID,
 			extra: {
 				listId: notification.listId,

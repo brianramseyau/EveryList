@@ -73,3 +73,58 @@ export function computeScheduledDeadlines(
 
 	return notifications;
 }
+
+export interface CatchUpOptions {
+	/** Send every overdue item regardless of the ledger and age window — the
+	 * explicit "Send overdue reminders" action. */
+	force?: boolean;
+	/** When set (and not forced), skip items whose trigger time is more than
+	 * this many days in the past. Automatic catch-up passes the shared
+	 * `DEADLINE_CATCH_UP_MAX_AGE_DAYS` so a long backlog doesn't storm. */
+	maxAgeDays?: number;
+}
+
+/**
+ * Overdue counterparts to `computeScheduledDeadlines` (PLAN_38) — unchecked
+ * items whose trigger time has already passed and that this device hasn't
+ * already handled. `handled` is the per-device ledger from `handled.ts`;
+ * `force` is the manual action, which ignores both the ledger and the age
+ * window. Already-handled items are only reported when forced, so the caller
+ * can safely re-notify them.
+ */
+export function computeOverduePendingDeadlines(
+	lists: ListDto[],
+	itemsByListId: Map<number, ItemDto[]>,
+	handled: Record<number, string>,
+	now: Date = new Date(),
+	options: CatchUpOptions = {}
+): ScheduledDeadlineNotification[] {
+	const { force = false, maxAgeDays } = options;
+	const floor =
+		maxAgeDays === undefined ? null : new Date(now.getTime() - maxAgeDays * 24 * 60 * 60 * 1000);
+	const notifications: ScheduledDeadlineNotification[] = [];
+
+	for (const list of lists) {
+		if (list.useDeadline !== true) continue;
+		const items = itemsByListId.get(list.id) ?? [];
+
+		for (const item of items) {
+			if (!item.deadline || item.checked) continue;
+			const at = triggerDate(item.deadline);
+			if (at > now) continue;
+			if (!force && handled[item.id] === item.deadline) continue;
+			if (!force && floor !== null && at < floor) continue;
+
+			notifications.push({
+				itemId: item.id,
+				listId: list.id,
+				title: item.name,
+				body: notificationBody(item.notes),
+				at,
+				deadline: item.deadline
+			});
+		}
+	}
+
+	return notifications;
+}

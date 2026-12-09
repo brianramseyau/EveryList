@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import type { ItemDto, ListDto } from '@everylist/shared';
-import { computeScheduledDeadlines, notificationBody } from './scheduled-deadlines';
+import {
+	computeOverduePendingDeadlines,
+	computeScheduledDeadlines,
+	notificationBody
+} from './scheduled-deadlines';
 
 function makeList(overrides: Partial<ListDto> = {}): ListDto {
 	return {
@@ -110,6 +114,110 @@ describe('computeScheduledDeadlines', () => {
 
 		expect(result[0].title).toBe('Return library book');
 		expect(result[0].body).toBe('Ask at the front desk');
+	});
+});
+
+describe('computeOverduePendingDeadlines', () => {
+	const now = new Date(2026, 8, 5, 12, 0);
+
+	it('returns an overdue unchecked item whose deadline has passed', () => {
+		const list = makeList();
+		const item = makeItem({ deadline: '2026-09-05T11:00' });
+		const result = computeOverduePendingDeadlines([list], new Map([[1, [item]]]), {}, now);
+
+		expect(result).toEqual([
+			{
+				itemId: 1,
+				listId: 1,
+				title: 'Return library book',
+				body: '',
+				at: new Date(2026, 8, 5, 11, 0),
+				deadline: '2026-09-05T11:00'
+			}
+		]);
+	});
+
+	it('includes a date-only deadline from an earlier day', () => {
+		const list = makeList();
+		const item = makeItem({ deadline: '2026-09-04' });
+		expect(computeOverduePendingDeadlines([list], new Map([[1, [item]]]), {}, now)).toHaveLength(1);
+	});
+
+	it('skips a future, checked, no-deadline, or useDeadline-off item', () => {
+		const list = makeList({ useDeadline: false });
+		const item = makeItem({ deadline: '2026-09-05T11:00' });
+		expect(computeOverduePendingDeadlines([list], new Map([[1, [item]]]), {}, now)).toEqual([]);
+
+		const activeList = makeList();
+		expect(
+			computeOverduePendingDeadlines(
+				[activeList],
+				new Map([[1, [{ ...item, deadline: '2026-09-05T13:00' }]]]),
+				{},
+				now
+			)
+		).toEqual([]);
+		expect(
+			computeOverduePendingDeadlines(
+				[activeList],
+				new Map([[1, [{ ...item, checked: true }]]]),
+				{},
+				now
+			)
+		).toEqual([]);
+		expect(
+			computeOverduePendingDeadlines(
+				[activeList],
+				new Map([[1, [{ ...item, deadline: null }]]]),
+				{},
+				now
+			)
+		).toEqual([]);
+	});
+
+	it('skips an item already handled for the same deadline', () => {
+		const list = makeList();
+		const item = makeItem({ deadline: '2026-09-05T11:00' });
+		expect(
+			computeOverduePendingDeadlines([list], new Map([[1, [item]]]), { 1: '2026-09-05T11:00' }, now)
+		).toEqual([]);
+	});
+
+	it('re-qualifies when the handled deadline has been edited', () => {
+		const list = makeList();
+		const item = makeItem({ deadline: '2026-09-05T11:00' });
+		expect(
+			computeOverduePendingDeadlines([list], new Map([[1, [item]]]), { 1: '2026-09-04T11:00' }, now)
+		).toHaveLength(1);
+	});
+
+	it('skips items older than maxAgeDays, but keeps ones inside the window', () => {
+		const list = makeList();
+		const old = makeItem({ id: 1, deadline: '2026-08-28T11:00' });
+		const recent = makeItem({ id: 2, deadline: '2026-08-30T11:00' });
+		const result = computeOverduePendingDeadlines([list], new Map([[1, [old, recent]]]), {}, now, {
+			maxAgeDays: 7
+		});
+
+		expect(result.map((notification) => notification.itemId)).toEqual([2]);
+	});
+
+	it('force ignores both the ledger and the age window', () => {
+		const list = makeList();
+		const item = makeItem({ id: 1, deadline: '2026-08-20T11:00' });
+		const result = computeOverduePendingDeadlines(
+			[list],
+			new Map([[1, [item]]]),
+			{ 1: '2026-08-20T11:00' },
+			now,
+			{ maxAgeDays: 7, force: true }
+		);
+
+		expect(result).toHaveLength(1);
+	});
+
+	it('returns nothing for a list with no fetched items', () => {
+		expect(computeOverduePendingDeadlines([makeList()], new Map(), {}, now)).toEqual([]);
 	});
 });
 

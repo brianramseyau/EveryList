@@ -33,8 +33,10 @@
 	import { initInstallPrompt } from '$lib/pwa/install-prompt';
 	import { clearBadge, refreshBadgeCount } from '$lib/pwa/badge';
 	import {
+		catchUpDeadlineNotifications,
 		getDeadlineNotificationsPreference,
-		resyncDeadlineNotifications
+		resyncDeadlineNotifications,
+		shouldAutoCatchUpDeadlineNotifications
 	} from '$lib/notifications/sync';
 	import {
 		listenForNativeDeadlineActions,
@@ -69,6 +71,16 @@
 	 * PLAN_26_PHASE_DEADLINE_NOTIFICATIONS.md. */
 	function syncDeadlineNotifications() {
 		if (loggedIn && getDeadlineNotificationsPreference()) void resyncDeadlineNotifications();
+	}
+
+	/** Automatic "catch up on overdue items" pass (PLAN_38): surfaces unchecked
+	 * items whose deadline passed while this device wasn't scheduling for them
+	 * (reset/reinstall, never-synced item, server downtime). Runs on launch and
+	 * native resume only — never on the 5-minute resync interval — and only when
+	 * the user has notifications on and the catch-up sub-setting enabled. */
+	function catchUpOnOpen() {
+		if (!shouldAutoCatchUpDeadlineNotifications(loggedIn)) return;
+		void catchUpDeadlineNotifications().catch(() => {});
 	}
 
 	// Matches the server scheduler's own minute-ish granularity closely enough that a change
@@ -155,6 +167,7 @@
 		refreshAuth();
 		syncBadge();
 		syncDeadlineNotifications();
+		catchUpOnOpen();
 		// Native deep links (PLAN_18_PHASE_ANDROID_HOME_SCREEN_WIDGET.md): the Android widget's "open item" tap hands us
 		// `everylist://lists/<id>/items/<itemId>`, which the native shell funnels back into the
 		// WebView as this event. Route it to the item editor. Gated to the native build — the
@@ -197,7 +210,10 @@
 					void goto(`${itemPath}?reschedule=1`);
 				}
 			);
-			resumeHandle = App.addListener('resume', () => syncDeadlineNotifications());
+			resumeHandle = App.addListener('resume', () => {
+				syncDeadlineNotifications();
+				catchUpOnOpen();
+			});
 			deepLinkHandle = App.addListener('appUrlOpen', ({ url }) => {
 				if (!loggedIn) return;
 				// `everylist://lists/<id>/items/<itemId>` — the Android widget's "open item" tap.

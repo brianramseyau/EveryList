@@ -343,6 +343,7 @@ router
         router
           .delete('subscriptions/:id', [controllers.PushSubscriptions, 'destroy'])
           .use(middleware.auth())
+        router.post('catch-up', [controllers.PushSubscriptions, 'catchUp']).use(middleware.auth())
       })
       .prefix('push')
       .as('push')
