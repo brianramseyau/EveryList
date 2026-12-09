@@ -132,7 +132,24 @@ notifications are first enabled, and on demand from Settings.
 - **Native catch-up reminders are tagged `catchUp: true`** and excluded from the
   resync cancel pass. A launch/resume refresh now also awaits the resync before
   catching up, but the tag closes the residual one-second window where a second
-  refresh could cancel a just-scheduled reminder.
+  refresh could cancel a just-scheduled reminder. The tag only protects a
+  reminder whose item is still unchecked, present, and has the same deadline;
+  anything stale is cancelled like any other pending reminder.
+- **Cancelled means undelivered:** every native cancel path (`cancelAll`,
+  the resync's stale-cancel pass, and `cancelDeadlineNotification` on
+  check-off) unsets the matching handled-ledger entry, so an alarm that never
+  fired can still be caught up. Delivered reminders keep their entry.
+- **Deadline edits during a push:** after a successful send, the recorder
+  re-checks that the item still has the deadline actually sent (unchecked, not
+  deleted) and deletes the just-written send row if not. Otherwise an edit and
+  clear that lands while the push is in flight could be followed by a stale
+  insert that suppresses the new deadline's reminder.
+- **Disabling during a catch-up fetch:** native/Electron re-check the
+  notifications preference at the delivery boundary (after loading lists/items,
+  and before the web POST), so toggling notifications off mid-flight cannot
+  still schedule or send.
+- **Manual feedback wording** is neutral ("No reminders were sent.") because a
+  zero count can also mean every push failed, not only that nothing was overdue.
 
 ## Out of scope
 

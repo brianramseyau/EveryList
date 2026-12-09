@@ -65,6 +65,20 @@ export function markHandled(itemId: number, deadline: string): void {
 	write(all);
 }
 
+/** Removes an entry when its reminder was cancelled before delivery. With a
+ * `deadline`, only that exact entry is removed — a newer deadline that was
+ * already marked stays put. */
+export function unmarkHandled(itemId: number, deadline?: string): void {
+	if (!hasStorage()) return;
+	const all = readAll();
+	const scoped = all[serverKey()];
+	if (!scoped || typeof scoped !== 'object') return;
+	if (deadline !== undefined && scoped[itemId] !== deadline) return;
+	if (!(itemId in scoped)) return;
+	delete scoped[itemId];
+	write(all);
+}
+
 /** Drops ledger entries for items no longer present in the fetched set, so it
  * doesn't grow one row per item ever seen. Only the current server's namespace
  * is pruned; other servers' entries stay put until they're used again. */

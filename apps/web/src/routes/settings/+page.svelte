@@ -226,9 +226,7 @@
 		try {
 			const count = await catchUpDeadlineNotifications({ manual: true });
 			overdueCatchUpFeedback =
-				count > 0
-					? `Sent ${count} reminder${count === 1 ? '' : 's'}.`
-					: 'No overdue items to remind you about.';
+				count > 0 ? `Sent ${count} reminder${count === 1 ? '' : 's'}.` : 'No reminders were sent.';
 		} catch {
 			overdueCatchUpFeedback = "Couldn't send reminders — check your connection and try again.";
 		} finally {

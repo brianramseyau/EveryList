@@ -15,7 +15,7 @@ import {
 	type CatchUpOptions,
 	type ScheduledDeadlineNotification
 } from './scheduled-deadlines';
-import { getHandledDeadlines, markHandled, pruneHandled } from './handled';
+import { getHandledDeadlines, markHandled, pruneHandled, unmarkHandled } from './handled';
 
 /** The native handoff for dismissing an already-*shown* deadline notification (Android-only —
  * see `cancelDeadlineNotification`'s doc comment for why `LocalNotifications.cancel()` alone
@@ -54,6 +54,15 @@ function isOwnNotification(notification: { extra?: unknown }): boolean {
 function isCatchUpNotification(notification: { extra?: unknown }): boolean {
 	const extra = notification.extra as { catchUp?: boolean } | undefined;
 	return extra?.catchUp === true;
+}
+
+/** A cancelled pending notification was never delivered — drop its ledger entry
+ * so a later catch-up can still surface the item. */
+function unmarkCancelled(notifications: { extra?: unknown }[]): void {
+	for (const notification of notifications) {
+		const extra = notification.extra as { itemId?: number; deadline?: string };
+		if (extra.itemId !== undefined) unmarkHandled(extra.itemId, extra.deadline);
+	}
 }
 
 // Provably covered in isolation (run native.svelte.spec.ts alone and this
@@ -107,14 +116,23 @@ export async function syncNativeDeadlineNotifications(
 	const dueIds = new Set(due.map((notification) => notification.itemId));
 
 	const pending = await LocalNotifications.getPending();
-	const toCancel = pending.notifications.filter(
-		(notification) =>
-			isOwnNotification(notification) &&
-			!isCatchUpNotification(notification) &&
-			!dueIds.has(notification.id)
-	);
+	const itemsById = new Map<number, ItemDto>();
+	for (const items of itemsByListId.values()) {
+		for (const item of items) itemsById.set(item.id, item);
+	}
+	const toCancel = pending.notifications.filter((notification) => {
+		if (!isOwnNotification(notification)) return false;
+		if (dueIds.has(notification.id)) return false;
+		if (!isCatchUpNotification(notification)) return true;
+		// Keep a still-valid catch-up reminder; cancel it if the item was checked,
+		// deleted, or its deadline changed/cleared since it was scheduled.
+		const extra = notification.extra as { itemId?: number; deadline?: string };
+		const item = itemsById.get(extra.itemId!);
+		return !item || item.checked || item.deadline !== extra.deadline;
+	});
 	if (toCancel.length > 0) {
 		await LocalNotifications.cancel({ notifications: toCancel.map(({ id }) => ({ id })) });
+		unmarkCancelled(toCancel);
 	}
 
 	if (due.length > 0) {
@@ -217,6 +235,7 @@ export async function cancelAllNativeDeadlineNotifications(): Promise<void> {
 	const ours = pending.notifications.filter(isOwnNotification);
 	if (ours.length === 0) return;
 	await LocalNotifications.cancel({ notifications: ours.map(({ id }) => ({ id })) });
+	unmarkCancelled(ours);
 }
 
 /** Declares the "Complete"/"Reschedule" buttons a deadline notification's expanded actions area
@@ -280,6 +299,7 @@ async function completeFromNotification(listId: number, itemId: number): Promise
  * there. */
 export async function cancelDeadlineNotification(itemId: number): Promise<void> {
 	await LocalNotifications.cancel({ notifications: [{ id: itemId }] });
+	unmarkHandled(itemId);
 	if (Capacitor.getPlatform() === 'ios') {
 		await LocalNotifications.removeDeliveredNotificationsById({ ids: [itemId] });
 	}

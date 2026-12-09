@@ -4,6 +4,7 @@ import { DateTime } from 'luxon'
 import webpush from 'web-push'
 import type { ListDto, ItemDto } from '@everylist/shared'
 import PushSubscription from '#models/push_subscription'
+import Item from '#models/item'
 import DeadlineNotificationSend from '#models/deadline_notification_send'
 import {
   sendDueDeadlineNotifications,
@@ -374,6 +375,40 @@ test.group('Deadline catch-up', (group) => {
       .json({})
     assert.equal(bodyData<{ sent: number }>(second).sent, 0)
     assert.lengthOf(sent, 1)
+  })
+
+  test('does not leave a send-log row when the deadline changes mid-push', async ({
+    client,
+    assert,
+  }) => {
+    const owner = await signupAndGetUser(client)
+    const list = await createDeadlineList(client, owner.token)
+    const item = await createItem(
+      client,
+      owner.token,
+      list.id,
+      'Race',
+      deadlineIn({ minutes: -30 })
+    )
+    await subscribe(client, owner.token, 'https://push.example.com/catch-up-race')
+
+    // Simulate the user editing the deadline while the push is in flight: the
+    // insert that follows must not suppress the new deadline's reminder.
+    const newDeadline = deadlineIn({ days: 1 })
+    webpush.sendNotification = (async () => {
+      const row = await Item.find(item.id)
+      if (!row) throw new Error('item missing')
+      row.deadline = newDeadline
+      await row.save()
+      return { statusCode: 201, headers: {}, body: '' }
+    }) as typeof webpush.sendNotification
+
+    const response = await client
+      .post('/api/v1/push/catch-up')
+      .header('Authorization', `Bearer ${owner.token}`)
+      .json({})
+    assert.equal(bodyData<{ sent: number }>(response).sent, 1)
+    assert.lengthOf(await DeadlineNotificationSend.query().where('itemId', item.id), 0)
   })
 
   test('skips items older than 7 days unless forced, and force keeps one send row', async ({

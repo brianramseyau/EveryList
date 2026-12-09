@@ -1,5 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { getHandledDeadlines, markHandled, pruneHandled, resetHandledForTesting } from './handled';
+import {
+	getHandledDeadlines,
+	markHandled,
+	pruneHandled,
+	resetHandledForTesting,
+	unmarkHandled
+} from './handled';
 
 const STORAGE_KEY = 'everylist:deadline-notification-handled';
 const SERVER_URL_KEY = 'everylist:serverUrl';
@@ -60,6 +66,37 @@ describe('handled deadline ledger', () => {
 
 		setServer('https://a.example.com');
 		expect(getHandledDeadlines()).toEqual({ 1: '2026-12-08T09:00' });
+	});
+
+	it('removes an entry when the reminder is cancelled before delivery', () => {
+		markHandled(1, '2026-09-05T11:00');
+
+		unmarkHandled(1, '2026-09-05T11:00');
+
+		expect(getHandledDeadlines()).toEqual({});
+	});
+
+	it('keeps a newer deadline entry when an older reminder is cancelled', () => {
+		markHandled(1, '2026-09-06T11:00');
+
+		unmarkHandled(1, '2026-09-05T11:00');
+
+		expect(getHandledDeadlines()).toEqual({ 1: '2026-09-06T11:00' });
+	});
+
+	it('removes an entry regardless of deadline when none is given', () => {
+		markHandled(1, '2026-09-05T11:00');
+
+		unmarkHandled(1);
+
+		expect(getHandledDeadlines()).toEqual({});
+	});
+
+	it('is a no-op for an absent entry or namespace', () => {
+		expect(() => unmarkHandled(1, '2026-09-05T11:00')).not.toThrow();
+		markHandled(1, '2026-09-05T11:00');
+		expect(() => unmarkHandled(2)).not.toThrow();
+		expect(getHandledDeadlines()).toEqual({ 1: '2026-09-05T11:00' });
 	});
 
 	it('treats a corrupt stored value as an empty ledger', () => {

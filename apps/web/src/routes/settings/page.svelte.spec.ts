@@ -942,9 +942,7 @@ describe('Settings +page.svelte', () => {
 			render(SettingsPage);
 			await page.getByRole('button', { name: 'Send overdue reminders' }).click();
 
-			await expect
-				.element(page.getByText('No overdue items to remind you about.'))
-				.toBeInTheDocument();
+			await expect.element(page.getByText('No reminders were sent.')).toBeInTheDocument();
 		});
 
 		it('shows an error when sending overdue reminders fails', async () => {

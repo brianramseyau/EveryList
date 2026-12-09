@@ -94,6 +94,48 @@ async function serialiseSend<T>(task: () => Promise<T>): Promise<T> {
 }
 
 /**
+ * Records a successful push, then re-checks that the item still has the
+ * deadline actually sent. The user can edit the deadline while the push is in
+ * flight; that edit clears the send log, but this insert can land after the
+ * clear and would then suppress the *new* deadline's reminder. A compensating
+ * delete keeps the log honest. The unique index is per item+subscription, so a
+ * forced re-send upserts rather than adding a second row.
+ */
+async function recordSend(
+  itemId: number,
+  sentDeadline: string,
+  subscriptionId: number,
+  now: DateTime,
+  force: boolean
+): Promise<void> {
+  if (force) {
+    await DeadlineNotificationSend.updateOrCreate(
+      { itemId, pushSubscriptionId: subscriptionId },
+      { sentAt: now }
+    )
+  } else {
+    await DeadlineNotificationSend.create({
+      itemId,
+      pushSubscriptionId: subscriptionId,
+      sentAt: now,
+    })
+  }
+
+  const stillMatches = await Item.query()
+    .where('id', itemId)
+    .where('deadline', sentDeadline)
+    .where('checked', false)
+    .whereNull('deletedAt')
+    .first()
+  if (!stillMatches) {
+    await DeadlineNotificationSend.query()
+      .where('itemId', itemId)
+      .where('pushSubscriptionId', subscriptionId)
+      .delete()
+  }
+}
+
+/**
  * Checked periodically by `start/deadline_notification_scheduler.ts`. Finds
  * every unchecked item with a due deadline on a list with `useDeadline` on,
  * and sends a Web Push notification to every list member's subscribed
@@ -143,11 +185,7 @@ async function runDueDeadlineNotifications(now: DateTime): Promise<void> {
           listId: item.listId,
           deadline: item.deadline!,
         })
-        await DeadlineNotificationSend.create({
-          itemId: item.id,
-          pushSubscriptionId: subscription.id,
-          sentAt: now,
-        })
+        await recordSend(item.id, item.deadline!, subscription.id, now, false)
       } catch (error) {
         logger.error(
           { err: error, itemId: item.id, subscriptionId: subscription.id },
@@ -272,18 +310,7 @@ async function runOverdueNotificationsForUser(
           listId: item.listId,
           deadline: item.deadline!,
         })
-        if (force) {
-          await DeadlineNotificationSend.updateOrCreate(
-            { itemId: item.id, pushSubscriptionId: subscription.id },
-            { sentAt: now }
-          )
-        } else {
-          await DeadlineNotificationSend.create({
-            itemId: item.id,
-            pushSubscriptionId: subscription.id,
-            sentAt: now,
-          })
-        }
+        await recordSend(item.id, item.deadline!, subscription.id, now, force)
         sent += 1
       } catch (error) {
         logger.error(

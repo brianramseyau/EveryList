@@ -100,6 +100,9 @@ export async function catchUpDeadlineNotifications(
 
 	if (platform === 'native') {
 		const { lists, itemsByListId } = await loadDeadlineItems();
+		// Notifications can be disabled while the fetch above is in flight — check
+		// again at the delivery boundary so we don't schedule after cancellation.
+		if (!getDeadlineNotificationsPreference()) return 0;
 		return notifyOverdueNativeDeadlineNotifications(
 			lists,
 			itemsByListId,
@@ -110,6 +113,7 @@ export async function catchUpDeadlineNotifications(
 
 	if (platform === 'electron') {
 		const { lists, itemsByListId } = await loadDeadlineItems();
+		if (!getDeadlineNotificationsPreference()) return 0;
 		return notifyOverdueElectronDeadlineNotifications(
 			lists,
 			itemsByListId,
@@ -119,6 +123,7 @@ export async function catchUpDeadlineNotifications(
 	}
 
 	if (platform !== 'web' || !isSubscribed()) return 0;
+	if (!getDeadlineNotificationsPreference()) return 0;
 
 	const { sent } = await apiPost<{ sent: number }>('/api/v1/push/catch-up', {
 		subscriptionId: getSubscriptionId() ?? undefined,

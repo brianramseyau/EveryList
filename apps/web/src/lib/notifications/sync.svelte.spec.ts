@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@capacitor/core', () => ({ Capacitor: { isNativePlatform: vi.fn() } }));
 vi.mock('$lib/platform/desktop', () => ({ isDesktop: vi.fn() }));
@@ -263,6 +263,10 @@ describe('getDeadlineNotificationsPreference', () => {
 });
 
 describe('catchUpDeadlineNotifications', () => {
+	beforeEach(() => {
+		window.localStorage.setItem('everylist:deadline-notifications-enabled', 'on');
+	});
+
 	it('native automatic uses the shared 7-day window and returns the count', async () => {
 		vi.mocked(Capacitor.isNativePlatform).mockReturnValue(true);
 		vi.mocked(fetchLists).mockResolvedValue([{ id: 1, useDeadline: true }] as never);
@@ -344,6 +348,38 @@ describe('catchUpDeadlineNotifications', () => {
 			subscriptionId: undefined,
 			force: false
 		});
+	});
+
+	it('aborts native delivery when notifications are disabled while loading', async () => {
+		vi.mocked(Capacitor.isNativePlatform).mockReturnValue(true);
+		vi.mocked(fetchLists).mockImplementation(async () => {
+			window.localStorage.removeItem('everylist:deadline-notifications-enabled');
+			return [{ id: 1, useDeadline: true }] as never;
+		});
+		vi.mocked(fetchItems).mockResolvedValue([]);
+
+		expect(await catchUpDeadlineNotifications()).toBe(0);
+		expect(native.notifyOverdueNativeDeadlineNotifications).not.toHaveBeenCalled();
+	});
+
+	it('aborts electron delivery when notifications are disabled while loading', async () => {
+		vi.mocked(isDesktop).mockReturnValue(true);
+		vi.mocked(fetchLists).mockImplementation(async () => {
+			window.localStorage.removeItem('everylist:deadline-notifications-enabled');
+			return [] as never;
+		});
+
+		expect(await catchUpDeadlineNotifications()).toBe(0);
+		expect(electron.notifyOverdueElectronDeadlineNotifications).not.toHaveBeenCalled();
+	});
+
+	it('does not post for web when notifications are disabled', async () => {
+		vi.mocked(push.isPushSupported).mockReturnValue(true);
+		vi.mocked(push.isSubscribed).mockReturnValue(true);
+		window.localStorage.removeItem('everylist:deadline-notifications-enabled');
+
+		expect(await catchUpDeadlineNotifications()).toBe(0);
+		expect(apiPost).not.toHaveBeenCalled();
 	});
 
 	it('web is a no-op when this device is not subscribed', async () => {
