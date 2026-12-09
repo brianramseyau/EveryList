@@ -147,9 +147,41 @@ async function itemStillPushable(itemId: number, sentDeadline: string): Promise<
     .where('deadline', sentDeadline)
     .where('checked', false)
     .whereNull('deletedAt')
-    .whereHas('list', (query) => query.where('useDeadline', true))
+    .whereHas('list', (query) => query.where('useDeadline', true).whereNull('deletedAt'))
     .first()
   return current !== null
+}
+
+/** Catch-up sends additionally re-check that the subscription still belongs to
+ * the caller and that they are still an accepted member of the item's list —
+ * both can change while an earlier push in the same batch is in flight. */
+async function catchUpStillAuthorised(
+  itemId: number,
+  subscriptionId: number,
+  userId: number,
+  sentDeadline: string
+): Promise<boolean> {
+  const owned = await PushSubscription.query()
+    .where('id', subscriptionId)
+    .where('userId', userId)
+    .first()
+  if (!owned) return false
+
+  const item = await Item.query()
+    .where('id', itemId)
+    .where('deadline', sentDeadline)
+    .where('checked', false)
+    .whereNull('deletedAt')
+    .whereHas('list', (query) =>
+      query
+        .where('useDeadline', true)
+        .whereNull('deletedAt')
+        .whereHas('members', (members) =>
+          members.where('userId', userId).whereNotNull('acceptedAt')
+        )
+    )
+    .first()
+  return item !== null
 }
 
 /**
@@ -228,13 +260,11 @@ export function isWithinCatchUpWindow(
   maxAgeDays: number
 ): boolean {
   const floor = now.minus({ days: maxAgeDays })
-  if (hasTime(deadline)) return deadline >= nowLocalMinuteIso(floor)
-  // Compare the real trigger instant (9am on the deadline day), not the date
-  // string — otherwise a date-only deadline the previous week can be included
-  // even though its trigger is already older than the cutoff.
-  const trigger = DateTime.fromISO(`${deadline}T${pad(DEFAULT_NOTIFICATION_HOUR)}:00`, {
-    zone: now.zone,
-  })
+  // Compare the real trigger instant (with seconds) against the full cutoff,
+  // not a minute-truncated string.
+  const trigger = hasTime(deadline)
+    ? DateTime.fromISO(deadline, { zone: now.zone })
+    : DateTime.fromISO(`${deadline}T${pad(DEFAULT_NOTIFICATION_HOUR)}:00`, { zone: now.zone })
   return trigger >= floor
 }
 
@@ -310,7 +340,8 @@ export async function sendOverdueNotificationsForUser(
               .first()
             if (already) return false
           }
-          if (!(await itemStillPushable(item.id, item.deadline!))) return false
+          if (!(await catchUpStillAuthorised(item.id, subscription.id, userId, item.deadline!)))
+            return false
 
           await sendPush(subscription, {
             title: item.name,

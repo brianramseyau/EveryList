@@ -104,6 +104,11 @@ test.group('isWithinCatchUpWindow', () => {
     assert.isFalse(isWithinCatchUpWindow('2026-09-03T11:59', now, 7))
   })
 
+  test('datetime deadline: compares seconds, not a minute-truncated cutoff', ({ assert }) => {
+    const now = DateTime.fromISO('2026-09-10T09:00:30')
+    assert.isFalse(isWithinCatchUpWindow('2026-09-03T09:00', now, 7))
+  })
+
   test('date-only deadline: compares the 9am trigger against the cutoff', ({ assert }) => {
     const now = DateTime.fromISO('2026-09-10T12:00:00')
     // 3 Sep's 09:00 trigger is already older than the 3 Sep 12:00 cutoff.

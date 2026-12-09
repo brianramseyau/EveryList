@@ -59,8 +59,10 @@ notifications are first enabled, and on demand from Settings.
 ## Web (`apps/web`)
 
 - `lib/notifications/handled.ts` (new) — localStorage ledger
-  (`everylist:deadline-notification-handled`): `getHandledDeadlines`,
-  `markHandled`, `pruneHandled`, `resetHandledForTesting`.
+  (`everylist:deadline-notification-handled`, with a session-only in-memory
+  fallback if storage writes fail): `getHandledDeadlines`, `markHandled`/
+  `markHandledMany`, `unmarkHandled`/`unmarkHandledMany`, `serverIdentity`,
+  `resetHandledForTesting`.
 - `lib/notifications/scheduled-deadlines.ts` —
   `computeOverduePendingDeadlines(lists, itemsByListId, handled, now, { force, maxAgeDays })`:
   overdue (`triggerDate <= now`), unchecked, `useDeadline`, not already
@@ -68,8 +70,8 @@ notifications are first enabled, and on demand from Settings.
 - `lib/notifications/native.ts` — `notifyOverdueNativeDeadlineNotifications`:
   schedules each at ~now+1s through `LocalNotifications` (same `source:
 'deadline'` tag/action types, id = item id) and marks it handled.
-  `syncNativeDeadlineNotifications` also marks future items handled and prunes
-  the ledger to the live item set.
+  `syncNativeDeadlineNotifications` also marks future items handled. Entries are
+  retained rather than pruned (see the post-review note below).
 - `lib/notifications/electron.ts` — equivalent
   `notifyOverdueElectronDeadlineNotifications` via `new Notification`, same
   ledger bookkeeping.
@@ -140,8 +142,8 @@ notifications are first enabled, and on demand from Settings.
   check-off) unsets the matching handled-ledger entry, so an alarm that never
   fired can still be caught up. Delivered reminders keep their entry.
 - **Deadline edits during a push:** after a successful send, the recorder
-  re-checks that the item still has the deadline actually sent (unchecked, not
-  deleted) and deletes the just-written send row if not. Otherwise an edit and
+  re-checks that the item still has the deadline actually sent and deletes the
+  just-written send row if not. Otherwise an edit and
   clear that lands while the push is in flight could be followed by a stale
   insert that suppresses the new deadline's reminder.
 - **Disabling during a catch-up fetch:** native/Electron re-check the

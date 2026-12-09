@@ -17,6 +17,11 @@ const STORAGE_KEY = 'everylist:deadline-notification-handled';
 export type HandledDeadlines = Record<number, string>;
 type ServerLedgers = Record<string, HandledDeadlines>;
 
+/** Session-only fallback when localStorage writes fail (e.g. quota exhausted):
+ * delivery evidence is kept for this run instead of being lost and causing an
+ * immediate duplicate notification. */
+let memoryLedger: ServerLedgers | null = null;
+
 function hasStorage(): boolean {
 	return typeof window !== 'undefined';
 }
@@ -35,6 +40,7 @@ export function serverIdentity(): string {
 }
 
 function readAll(): ServerLedgers {
+	if (memoryLedger) return memoryLedger;
 	const raw = window.localStorage.getItem(STORAGE_KEY);
 	if (!raw) return {};
 	try {
@@ -55,7 +61,12 @@ function scopedLedger(all: ServerLedgers): HandledDeadlines {
 }
 
 function write(all: ServerLedgers): void {
-	window.localStorage.setItem(STORAGE_KEY, JSON.stringify(all));
+	try {
+		window.localStorage.setItem(STORAGE_KEY, JSON.stringify(all));
+		memoryLedger = null;
+	} catch {
+		memoryLedger = all;
+	}
 }
 
 export function getHandledDeadlines(): HandledDeadlines {
@@ -124,5 +135,6 @@ export function unmarkHandledMany(entries: { itemId: number; deadline?: string }
 /** Test-only: drops the ledger between specs. */
 export function resetHandledForTesting(): void {
 	if (!hasStorage()) return;
+	memoryLedger = null;
 	window.localStorage.removeItem(STORAGE_KEY);
 }

@@ -102,6 +102,16 @@ describe('handled deadline ledger', () => {
 		expect(getHandledDeadlines()).toEqual({ 1: '2026-09-05T11:00' });
 	});
 
+	it('keeps delivery evidence in memory when storage writes fail', () => {
+		vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+			throw new Error('quota exceeded');
+		});
+
+		markHandled(1, 'd');
+
+		expect(getHandledDeadlines()).toEqual({ 1: 'd' });
+	});
+
 	it('rejects an array-shaped ledger', () => {
 		window.localStorage.setItem(STORAGE_KEY, '[]');
 		expect(getHandledDeadlines()).toEqual({});

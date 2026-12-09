@@ -5,6 +5,7 @@ import webpush from 'web-push'
 import type { ListDto, ItemDto } from '@everylist/shared'
 import PushSubscription from '#models/push_subscription'
 import Item from '#models/item'
+import ListMember from '#models/list_member'
 import DeadlineNotificationSend from '#models/deadline_notification_send'
 import {
   sendDueDeadlineNotifications,
@@ -474,6 +475,63 @@ test.group('Deadline catch-up', (group) => {
       .json({})
     assert.equal(bodyData<{ sent: number }>(response).sent, 0)
     assert.lengthOf(sent, 0)
+  })
+
+  test('skips a subscription reassigned while an earlier push was in flight', async ({
+    client,
+    assert,
+  }) => {
+    const owner = await signupAndGetUser(client)
+    const other = await signupAndGetUser(client)
+    const list = await createDeadlineList(client, owner.token)
+    await createItem(client, owner.token, list.id, 'Overdue', deadlineIn({ minutes: -30 }))
+    const first = await subscribe(client, owner.token, 'https://push.example.com/device-a')
+    const second = await subscribe(client, owner.token, 'https://push.example.com/device-b')
+
+    let pushes = 0
+    webpush.sendNotification = (async () => {
+      pushes += 1
+      if (pushes === 1) {
+        await PushSubscription.query()
+          .whereIn('id', [first.id, second.id])
+          .update({ userId: other.id })
+      }
+      return { statusCode: 201, headers: {}, body: '' }
+    }) as typeof webpush.sendNotification
+
+    const response = await client
+      .post('/api/v1/push/catch-up')
+      .header('Authorization', `Bearer ${owner.token}`)
+      .json({})
+    assert.equal(bodyData<{ sent: number }>(response).sent, 1)
+    assert.equal(pushes, 1)
+  })
+
+  test('skips later items when the caller is removed from the list mid-batch', async ({
+    client,
+    assert,
+  }) => {
+    const owner = await signupAndGetUser(client)
+    const list = await createDeadlineList(client, owner.token)
+    await createItem(client, owner.token, list.id, 'First', deadlineIn({ minutes: -30 }))
+    await createItem(client, owner.token, list.id, 'Second', deadlineIn({ minutes: -30 }))
+    await subscribe(client, owner.token, 'https://push.example.com/device-membership')
+
+    let pushes = 0
+    webpush.sendNotification = (async () => {
+      pushes += 1
+      if (pushes === 1) {
+        await ListMember.query().where('listId', list.id).where('userId', owner.id).delete()
+      }
+      return { statusCode: 201, headers: {}, body: '' }
+    }) as typeof webpush.sendNotification
+
+    const response = await client
+      .post('/api/v1/push/catch-up')
+      .header('Authorization', `Bearer ${owner.token}`)
+      .json({})
+    assert.equal(bodyData<{ sent: number }>(response).sent, 1)
+    assert.equal(pushes, 1)
   })
 
   test('the scheduler also skips an item checked off during an earlier push', async ({
