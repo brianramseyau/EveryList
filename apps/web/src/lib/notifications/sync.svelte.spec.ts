@@ -373,6 +373,50 @@ describe('catchUpDeadlineNotifications', () => {
 		expect(electron.notifyOverdueElectronDeadlineNotifications).not.toHaveBeenCalled();
 	});
 
+	it('aborts automatic native delivery when the catch-up setting is turned off while loading', async () => {
+		vi.mocked(Capacitor.isNativePlatform).mockReturnValue(true);
+		vi.mocked(fetchLists).mockImplementation(async () => {
+			window.localStorage.setItem('everylist:deadline-overdue-catchup', 'off');
+			return [{ id: 1, useDeadline: true }] as never;
+		});
+		vi.mocked(fetchItems).mockResolvedValue([]);
+
+		expect(await catchUpDeadlineNotifications()).toBe(0);
+		expect(native.notifyOverdueNativeDeadlineNotifications).not.toHaveBeenCalled();
+	});
+
+	it('aborts automatic electron delivery when the catch-up setting is turned off while loading', async () => {
+		vi.mocked(isDesktop).mockReturnValue(true);
+		vi.mocked(fetchLists).mockImplementation(async () => {
+			window.localStorage.setItem('everylist:deadline-overdue-catchup', 'off');
+			return [] as never;
+		});
+
+		expect(await catchUpDeadlineNotifications()).toBe(0);
+		expect(electron.notifyOverdueElectronDeadlineNotifications).not.toHaveBeenCalled();
+	});
+
+	it('does not post for web when the catch-up setting is off', async () => {
+		vi.mocked(push.isPushSupported).mockReturnValue(true);
+		vi.mocked(push.isSubscribed).mockReturnValue(true);
+		window.localStorage.setItem('everylist:deadline-overdue-catchup', 'off');
+
+		expect(await catchUpDeadlineNotifications()).toBe(0);
+		expect(apiPost).not.toHaveBeenCalled();
+	});
+
+	it('cancels native reminders if notifications are turned off during scheduling', async () => {
+		vi.mocked(Capacitor.isNativePlatform).mockReturnValue(true);
+		vi.mocked(fetchLists).mockResolvedValue([]);
+		vi.mocked(native.notifyOverdueNativeDeadlineNotifications).mockImplementation(async () => {
+			window.localStorage.removeItem('everylist:deadline-notifications-enabled');
+			return 1;
+		});
+
+		expect(await catchUpDeadlineNotifications()).toBe(0);
+		expect(native.cancelAllNativeDeadlineNotifications).toHaveBeenCalled();
+	});
+
 	it('does not post for web when notifications are disabled', async () => {
 		vi.mocked(push.isPushSupported).mockReturnValue(true);
 		vi.mocked(push.isSubscribed).mockReturnValue(true);

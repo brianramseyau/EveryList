@@ -2,8 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
 	getHandledDeadlines,
 	markHandled,
-	pruneHandled,
+	markHandledMany,
 	resetHandledForTesting,
+	serverIdentity,
 	unmarkHandled
 } from './handled';
 
@@ -11,11 +12,12 @@ import {
 describe('handled deadline ledger without window', () => {
 	it('reads as empty', () => {
 		expect(getHandledDeadlines()).toEqual({});
+		expect(serverIdentity()).toBe('');
 	});
 
-	it('mark/prune/unmark/reset are safe no-ops', () => {
+	it('mark/unmark/reset are safe no-ops', () => {
 		markHandled(1, '2026-09-05');
-		pruneHandled(new Set());
+		markHandledMany([{ itemId: 2, deadline: '2026-09-06' }]);
 		unmarkHandled(1);
 		resetHandledForTesting();
 		expect(getHandledDeadlines()).toEqual({});

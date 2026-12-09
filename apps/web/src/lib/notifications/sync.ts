@@ -103,17 +103,28 @@ export async function catchUpDeadlineNotifications(
 		// Notifications can be disabled while the fetch above is in flight — check
 		// again at the delivery boundary so we don't schedule after cancellation.
 		if (!getDeadlineNotificationsPreference()) return 0;
-		return notifyOverdueNativeDeadlineNotifications(
+		if (!manual && !getOverdueCatchUpPreference()) return 0;
+		const count = await notifyOverdueNativeDeadlineNotifications(
 			lists,
 			itemsByListId,
 			now,
 			manual ? { force: true } : { maxAgeDays: DEADLINE_CATCH_UP_MAX_AGE_DAYS }
 		);
+		// Notifications can also be disabled while `registerActionTypes`/`schedule`
+		// are in flight; a post-dispatch check plus a fresh cancel closes that
+		// window (the disable path's own cancel may have run before these alarms
+		// were registered).
+		if (!getDeadlineNotificationsPreference()) {
+			await cancelAllNativeDeadlineNotifications();
+			return 0;
+		}
+		return count;
 	}
 
 	if (platform === 'electron') {
 		const { lists, itemsByListId } = await loadDeadlineItems();
 		if (!getDeadlineNotificationsPreference()) return 0;
+		if (!manual && !getOverdueCatchUpPreference()) return 0;
 		return notifyOverdueElectronDeadlineNotifications(
 			lists,
 			itemsByListId,
@@ -124,6 +135,7 @@ export async function catchUpDeadlineNotifications(
 
 	if (platform !== 'web' || !isSubscribed()) return 0;
 	if (!getDeadlineNotificationsPreference()) return 0;
+	if (!manual && !getOverdueCatchUpPreference()) return 0;
 
 	const { sent } = await apiPost<{ sent: number }>('/api/v1/push/catch-up', {
 		subscriptionId: getSubscriptionId() ?? undefined,

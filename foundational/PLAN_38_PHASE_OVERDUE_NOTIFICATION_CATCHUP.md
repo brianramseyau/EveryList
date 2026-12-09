@@ -151,6 +151,32 @@ notifications are first enabled, and on demand from Settings.
 - **Manual feedback wording** is neutral ("No reminders were sent.") because a
   zero count can also mean every push failed, not only that nothing was overdue.
 
+- **Bounded push time:** `sendPush` now passes `web-push` a socket timeout
+  (10s), so one stalled push endpoint cannot hold the shared send queue —
+  and therefore every other deadline reminder — forever.
+- **Native cancel scans use `getAll({ state: 'SCHEDULED' })`,** not
+  `getPending()` (which returns ALL saved records, including delivered
+  one-shots). That keeps unmarking limited to undelivered alarms.
+- **Batched ledger writes:** `markHandledMany` reads/writes once per scheduling
+  pass instead of once per item (the 5-minute resync over a large list was
+  quadratic in storage work).
+- **No pruning:** entries for a list whose `useDeadline` is turned off are
+  retained, because "not fetched" doesn't mean "deleted", and pruning them
+  would re-notify on re-enable within the catch-up window. The ledger grows one
+  entry per deadline-list item ever seen, which is acceptable per device.
+- **Electron timers capture their server identity** when armed and drop
+  themselves if the user switched servers before firing, so a reminder is never
+  delivered (or recorded) under the wrong server.
+- **The automatic catch-up sub-setting is re-checked after loading**, and the
+  native path re-checks the parent notifications preference after scheduling,
+  cancelling the just-added batch if it was turned off mid-flight.
+- **Deferred (Android background reschedule):** `RescheduleActivity` schedules a
+  new alarm natively without updating the JS ledger. If that reminder fires
+  before the app next opens, the ledger still holds the prior deadline, so a
+  launch could catch-up once more. The manual button and normal delivery still
+  work; fixing it needs a native-to-JS bookkeeping bridge and is tracked as a
+  follow-up rather than expanding this PR further.
+
 ## Out of scope
 
 - A configurable catch-up window (fixed at 7 days for now).

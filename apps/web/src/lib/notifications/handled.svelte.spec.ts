@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
 	getHandledDeadlines,
 	markHandled,
-	pruneHandled,
+	markHandledMany,
 	resetHandledForTesting,
 	unmarkHandled
 } from './handled';
@@ -30,28 +30,30 @@ describe('handled deadline ledger', () => {
 		expect(getHandledDeadlines()).toEqual({ 1: '2026-09-05T11:00' });
 	});
 
+	it('records a batch in a single storage write', () => {
+		const setItem = vi.spyOn(Storage.prototype, 'setItem');
+
+		markHandledMany([
+			{ itemId: 1, deadline: 'a' },
+			{ itemId: 2, deadline: 'b' }
+		]);
+
+		expect(getHandledDeadlines()).toEqual({ 1: 'a', 2: 'b' });
+		expect(setItem).toHaveBeenCalledTimes(1);
+	});
+
+	it('ignores an empty batch', () => {
+		const setItem = vi.spyOn(Storage.prototype, 'setItem');
+
+		markHandledMany([]);
+
+		expect(setItem).not.toHaveBeenCalled();
+	});
+
 	it('replaces the deadline when an item is handled again', () => {
 		markHandled(1, '2026-09-05T11:00');
 		markHandled(1, '2026-09-06T11:00');
 		expect(getHandledDeadlines()).toEqual({ 1: '2026-09-06T11:00' });
-	});
-
-	it('prunes entries no longer in the live item set', () => {
-		markHandled(1, 'a');
-		markHandled(2, 'b');
-
-		pruneHandled(new Set([2]));
-
-		expect(getHandledDeadlines()).toEqual({ 2: 'b' });
-	});
-
-	it('does not rewrite storage when nothing is pruned', () => {
-		markHandled(1, 'a');
-		const setItem = vi.spyOn(Storage.prototype, 'setItem');
-
-		pruneHandled(new Set([1]));
-
-		expect(setItem).not.toHaveBeenCalled();
 	});
 
 	it('namespaces entries by server, so switching servers does not skip unrelated items', () => {
@@ -119,7 +121,6 @@ describe('handled deadline ledger', () => {
 		window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ [key]: 'nope' }));
 
 		expect(getHandledDeadlines()).toEqual({});
-		expect(() => pruneHandled(new Set())).not.toThrow();
 
 		markHandled(1, '2026-12-08T09:00');
 		expect(getHandledDeadlines()).toEqual({ 1: '2026-12-08T09:00' });

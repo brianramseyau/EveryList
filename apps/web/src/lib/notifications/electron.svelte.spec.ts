@@ -50,6 +50,7 @@ beforeEach(() => {
 afterEach(() => {
 	cancelAllElectronDeadlineNotifications();
 	resetHandledForTesting();
+	window.localStorage.removeItem('everylist:serverUrl');
 	vi.useRealTimers();
 	vi.unstubAllGlobals();
 	vi.clearAllMocks();
@@ -110,6 +111,25 @@ describe('syncElectronDeadlineNotifications', () => {
 
 		expect(NotificationSpy).toHaveBeenCalledOnce();
 		expect(getHandledDeadlines()).toEqual({ 1: '2026-09-05T12:05' });
+	});
+
+	it('drops a timer if the server changed before it fires', () => {
+		const NotificationSpy = vi.fn();
+		vi.stubGlobal('Notification', NotificationSpy);
+
+		const now = new Date(2026, 8, 5, 12, 0);
+		vi.setSystemTime(now);
+		window.localStorage.setItem('everylist:serverUrl', 'https://a.example.com');
+		const list = makeList();
+		const item = makeItem();
+		syncElectronDeadlineNotifications([list], new Map([[1, [item]]]), now);
+
+		window.localStorage.setItem('everylist:serverUrl', 'https://b.example.com');
+		vi.advanceTimersByTime(5 * 60 * 1000);
+
+		expect(NotificationSpy).not.toHaveBeenCalled();
+		window.localStorage.setItem('everylist:serverUrl', 'https://a.example.com');
+		expect(getHandledDeadlines()).toEqual({});
 	});
 
 	it('cancels a timer for an item no longer due (checked off)', () => {

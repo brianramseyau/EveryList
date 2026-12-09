@@ -31,9 +31,17 @@ test.group('sendPush', (group) => {
       auth: 'auth-key',
     })
 
-    let received: { endpoint: string; body: string } | null = null
-    webpush.sendNotification = (async (target: unknown, body: unknown) => {
-      received = { endpoint: (target as { endpoint: string }).endpoint, body: body as string }
+    let received: {
+      endpoint: string
+      body: string
+      options?: { timeout?: number }
+    } | null = null
+    webpush.sendNotification = (async (target: unknown, body: unknown, options: unknown) => {
+      received = {
+        endpoint: (target as { endpoint: string }).endpoint,
+        body: body as string,
+        options: options as { timeout?: number },
+      }
       return { statusCode: 201, headers: {}, body: '' }
     }) as typeof webpush.sendNotification
 
@@ -47,6 +55,8 @@ test.group('sendPush', (group) => {
 
     assert.isNotNull(received)
     assert.equal(received!.endpoint, subscription.endpoint)
+    assert.isNumber(received!.options?.timeout)
+    assert.isAbove(received!.options!.timeout!, 0)
     assert.deepEqual(JSON.parse(received!.body), {
       title: 'Required by',
       body: 'Milk',

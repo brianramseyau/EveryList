@@ -27,6 +27,13 @@ function serverKey(): string {
 	return getServerUrl() || window.location.origin;
 }
 
+/** Current server's ledger namespace — exposed so Electron timers can detect a
+ * server switch before delivering and recording a reminder. */
+export function serverIdentity(): string {
+	if (!hasStorage()) return '';
+	return serverKey();
+}
+
 function readAll(): ServerLedgers {
 	const raw = window.localStorage.getItem(STORAGE_KEY);
 	if (!raw) return {};
@@ -65,6 +72,17 @@ export function markHandled(itemId: number, deadline: string): void {
 	write(all);
 }
 
+/** Batch form of `markHandled` — reads and writes storage once for a whole
+ * scheduling pass instead of once per item. */
+export function markHandledMany(entries: { itemId: number; deadline: string }[]): void {
+	if (!hasStorage() || entries.length === 0) return;
+	const all = readAll();
+	const scoped = scopedLedger(all);
+	for (const entry of entries) scoped[entry.itemId] = entry.deadline;
+	all[serverKey()] = scoped;
+	write(all);
+}
+
 /** Removes an entry when its reminder was cancelled before delivery. With a
  * `deadline`, only that exact entry is removed — a newer deadline that was
  * already marked stays put. */
@@ -77,25 +95,6 @@ export function unmarkHandled(itemId: number, deadline?: string): void {
 	if (!(itemId in scoped)) return;
 	delete scoped[itemId];
 	write(all);
-}
-
-/** Drops ledger entries for items no longer present in the fetched set, so it
- * doesn't grow one row per item ever seen. Only the current server's namespace
- * is pruned; other servers' entries stay put until they're used again. */
-export function pruneHandled(liveItemIds: Set<number>): void {
-	if (!hasStorage()) return;
-	const all = readAll();
-	const scoped = all[serverKey()];
-	if (!scoped || typeof scoped !== 'object') return;
-	let changed = false;
-	for (const key of Object.keys(scoped)) {
-		const itemId = Number(key);
-		if (!liveItemIds.has(itemId)) {
-			delete scoped[itemId];
-			changed = true;
-		}
-	}
-	if (changed) write(all);
 }
 
 /** Test-only: drops the ledger between specs. */

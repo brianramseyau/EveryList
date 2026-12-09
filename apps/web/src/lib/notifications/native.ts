@@ -15,7 +15,7 @@ import {
 	type CatchUpOptions,
 	type ScheduledDeadlineNotification
 } from './scheduled-deadlines';
-import { getHandledDeadlines, markHandled, pruneHandled, unmarkHandled } from './handled';
+import { getHandledDeadlines, markHandledMany, unmarkHandled } from './handled';
 
 /** The native handoff for dismissing an already-*shown* deadline notification (Android-only —
  * see `cancelDeadlineNotification`'s doc comment for why `LocalNotifications.cancel()` alone
@@ -115,7 +115,7 @@ export async function syncNativeDeadlineNotifications(
 	const due = computeScheduledDeadlines(lists, itemsByListId, now);
 	const dueIds = new Set(due.map((notification) => notification.itemId));
 
-	const pending = await LocalNotifications.getPending();
+	const pending = await LocalNotifications.getAll({ state: 'SCHEDULED' });
 	const itemsById = new Map<number, ItemDto>();
 	for (const items of itemsByListId.values()) {
 		for (const item of items) itemsById.set(item.id, item);
@@ -137,11 +137,8 @@ export async function syncNativeDeadlineNotifications(
 
 	if (due.length > 0) {
 		await scheduleNativeNotifications(due);
-		for (const notification of due) {
-			markHandled(notification.itemId, notification.deadline);
-		}
+		markHandledMany(due.map((n) => ({ itemId: n.itemId, deadline: n.deadline })));
 	}
-	pruneHandled(liveItemIds(itemsByListId));
 }
 
 /**
@@ -172,18 +169,8 @@ export async function notifyOverdueNativeDeadlineNotifications(
 
 	const at = new Date(now.getTime() + 1000);
 	await scheduleNativeNotifications(overdue, () => at, true);
-	for (const notification of overdue) {
-		markHandled(notification.itemId, notification.deadline);
-	}
+	markHandledMany(overdue.map((n) => ({ itemId: n.itemId, deadline: n.deadline })));
 	return overdue.length;
-}
-
-function liveItemIds(itemsByListId: Map<number, ItemDto[]>): Set<number> {
-	const ids = new Set<number>();
-	for (const items of itemsByListId.values()) {
-		for (const item of items) ids.add(item.id);
-	}
-	return ids;
 }
 
 /** Shared scheduling step for both the future-deadline sync and the overdue
@@ -231,7 +218,7 @@ async function scheduleNativeNotifications(
  * `syncNativeDeadlineNotifications` schedules with) — used when the user turns the
  * notifications toggle off. Leaves any other plugin consumer's notifications untouched. */
 export async function cancelAllNativeDeadlineNotifications(): Promise<void> {
-	const pending = await LocalNotifications.getPending();
+	const pending = await LocalNotifications.getAll({ state: 'SCHEDULED' });
 	const ours = pending.notifications.filter(isOwnNotification);
 	if (ours.length === 0) return;
 	await LocalNotifications.cancel({ notifications: ours.map(({ id }) => ({ id })) });
