@@ -561,7 +561,7 @@ describe('cancelDeadlineNotification', () => {
 
 	it('unmarks a cancelled alarm that had not been delivered', async () => {
 		capacitorMock.getPlatform.mockReturnValue('web');
-		vi.mocked(LocalNotifications.getAll).mockResolvedValue({
+		vi.mocked(LocalNotifications.getAll).mockResolvedValueOnce({
 			notifications: [{ id: 5 }] as never
 		});
 		markHandled(5, '2026-09-05T11:00');
@@ -569,6 +569,18 @@ describe('cancelDeadlineNotification', () => {
 		await cancelDeadlineNotification(5);
 
 		expect(getHandledDeadlines()).toEqual({});
+	});
+
+	it('keeps the entry if the reminder fires between the snapshot and cancel', async () => {
+		capacitorMock.getPlatform.mockReturnValue('web');
+		vi.mocked(LocalNotifications.getAll)
+			.mockResolvedValueOnce({ notifications: [{ id: 5 }] as never })
+			.mockResolvedValueOnce({ notifications: [{ id: 5 }] as never });
+		markHandled(5, '2026-09-05T11:00');
+
+		await cancelDeadlineNotification(5);
+
+		expect(getHandledDeadlines()).toEqual({ 5: '2026-09-05T11:00' });
 	});
 
 	it('keeps the ledger entry for an already-delivered reminder', async () => {

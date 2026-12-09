@@ -11,7 +11,7 @@ import {
   sendDueDeadlineNotifications,
   sendOverdueNotificationsForUser,
 } from '#services/deadline_notification_service'
-import { bodyData, signupAndGetUser } from './helpers.js'
+import { addMember, bodyData, signupAndGetUser } from './helpers.js'
 
 test.group('Deadline notifications', (group) => {
   group.each.setup(() => testUtils.db().wrapInGlobalTransaction())
@@ -475,6 +475,32 @@ test.group('Deadline catch-up', (group) => {
       .json({})
     assert.equal(bodyData<{ sent: number }>(response).sent, 0)
     assert.lengthOf(sent, 0)
+  })
+
+  test('the scheduler skips a subscription when its member is removed mid-batch', async ({
+    client,
+    assert,
+  }) => {
+    const owner = await signupAndGetUser(client)
+    const other = await signupAndGetUser(client)
+    const list = await createDeadlineList(client, owner.token)
+    await addMember(list.id, other.id, 'editor')
+    await createItem(client, owner.token, list.id, 'Overdue', deadlineIn({ minutes: -5 }))
+    await subscribe(client, owner.token, 'https://push.example.com/scheduler-owner')
+    await subscribe(client, other.token, 'https://push.example.com/scheduler-other')
+
+    let pushes = 0
+    webpush.sendNotification = (async () => {
+      pushes += 1
+      if (pushes === 1) {
+        await ListMember.query().where('listId', list.id).delete()
+      }
+      return { statusCode: 201, headers: {}, body: '' }
+    }) as typeof webpush.sendNotification
+
+    await sendDueDeadlineNotifications(DateTime.now())
+
+    assert.equal(pushes, 1)
   })
 
   test('skips a subscription reassigned while an earlier push was in flight', async ({

@@ -502,6 +502,50 @@ describe('catchUpDeadlineNotifications', () => {
 		expect(apiPost).not.toHaveBeenCalled();
 	});
 
+	it('re-registers a stale device subscription on a 404 and retries', async () => {
+		vi.mocked(push.isPushSupported).mockReturnValue(true);
+		vi.mocked(push.isSubscribed).mockReturnValue(true);
+		vi.mocked(push.getSubscriptionId).mockReturnValue(7);
+		vi.mocked(push.requestPermissionAndSubscribe).mockResolvedValue(true);
+		vi.mocked(apiPost)
+			.mockRejectedValueOnce(Object.assign(new Error('not found'), { status: 404 }))
+			.mockResolvedValueOnce({ sent: 1 });
+
+		expect(await catchUpDeadlineNotifications()).toBe(1);
+		expect(push.requestPermissionAndSubscribe).toHaveBeenCalled();
+		expect(apiPost).toHaveBeenCalledTimes(2);
+	});
+
+	it('rethrows a 404 when re-registering the device fails', async () => {
+		vi.mocked(push.isPushSupported).mockReturnValue(true);
+		vi.mocked(push.isSubscribed).mockReturnValue(true);
+		vi.mocked(push.requestPermissionAndSubscribe).mockResolvedValue(false);
+		vi.mocked(apiPost).mockRejectedValue(Object.assign(new Error('not found'), { status: 404 }));
+
+		await expect(catchUpDeadlineNotifications()).rejects.toMatchObject({ status: 404 });
+	});
+
+	it('rethrows a non-404 error without re-registering', async () => {
+		vi.mocked(push.isPushSupported).mockReturnValue(true);
+		vi.mocked(push.isSubscribed).mockReturnValue(true);
+		vi.mocked(apiPost).mockRejectedValue(Object.assign(new Error('boom'), { status: 500 }));
+
+		await expect(catchUpDeadlineNotifications()).rejects.toMatchObject({ status: 500 });
+		expect(push.requestPermissionAndSubscribe).not.toHaveBeenCalled();
+	});
+
+	it('does not re-register on a 404 when notifications are turned off mid-request', async () => {
+		vi.mocked(push.isPushSupported).mockReturnValue(true);
+		vi.mocked(push.isSubscribed).mockReturnValue(true);
+		vi.mocked(apiPost).mockImplementation(async () => {
+			window.localStorage.removeItem('everylist:deadline-notifications-enabled');
+			throw Object.assign(new Error('not found'), { status: 404 });
+		});
+
+		await expect(catchUpDeadlineNotifications()).rejects.toMatchObject({ status: 404 });
+		expect(push.requestPermissionAndSubscribe).not.toHaveBeenCalled();
+	});
+
 	it('web is a no-op when this device is not subscribed', async () => {
 		vi.mocked(push.isPushSupported).mockReturnValue(true);
 		vi.mocked(push.isSubscribed).mockReturnValue(false);

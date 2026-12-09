@@ -44,6 +44,8 @@ notifications are first enabled, and on demand from Settings.
   - PWA reuses the server's existing `deadline_notification_sends` dedupe log.
     The client cannot know whether a normal Web Push already reached it, so
     the server decides.
+  - The explicit **Send overdue reminders** action bypasses both ledgers and
+    re-sends every currently-overdue item; dedupe applies to automatic runs.
 - **Burst safeguard:** automatic and enable-time catch-up only cover items
   **at most 7 days overdue** (`DEADLINE_CATCH_UP_MAX_AGE_DAYS`, shared). The
   manual button is an explicit action and sends **all** overdue items. This

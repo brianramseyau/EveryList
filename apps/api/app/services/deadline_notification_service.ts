@@ -160,12 +160,12 @@ async function catchUpStillAuthorised(
   subscriptionId: number,
   userId: number,
   sentDeadline: string
-): Promise<boolean> {
+): Promise<Item | null> {
   const owned = await PushSubscription.query()
     .where('id', subscriptionId)
     .where('userId', userId)
     .first()
-  if (!owned) return false
+  if (!owned) return null
 
   const item = await Item.query()
     .where('id', itemId)
@@ -181,7 +181,7 @@ async function catchUpStillAuthorised(
         )
     )
     .first()
-  return item !== null
+  return item
 }
 
 /**
@@ -219,6 +219,12 @@ export async function sendDueDeadlineNotifications(now: DateTime = DateTime.now(
             .where('pushSubscriptionId', subscription.id)
             .first()
           if (already) return
+          const stillMember = await ListMember.query()
+            .where('listId', item.listId)
+            .where('userId', subscription.userId)
+            .whereNotNull('acceptedAt')
+            .first()
+          if (!stillMember) return
           if (!(await itemStillPushable(item.id, item.deadline!))) return
 
           await sendPush(subscription, {
@@ -259,7 +265,7 @@ export function isWithinCatchUpWindow(
   now: DateTime,
   maxAgeDays: number
 ): boolean {
-  const floor = now.minus({ days: maxAgeDays })
+  const floor = now.minus({ hours: maxAgeDays * 24 })
   // Compare the real trigger instant (with seconds) against the full cutoff,
   // not a minute-truncated string.
   const trigger = hasTime(deadline)
@@ -340,15 +346,20 @@ export async function sendOverdueNotificationsForUser(
               .first()
             if (already) return false
           }
-          if (!(await catchUpStillAuthorised(item.id, subscription.id, userId, item.deadline!)))
-            return false
+          const authorised = await catchUpStillAuthorised(
+            item.id,
+            subscription.id,
+            userId,
+            item.deadline!
+          )
+          if (!authorised) return false
 
           await sendPush(subscription, {
-            title: item.name,
-            body: notificationBody(item.notes),
-            itemId: item.id,
-            listId: item.listId,
-            deadline: item.deadline!,
+            title: authorised.name,
+            body: notificationBody(authorised.notes),
+            itemId: authorised.id,
+            listId: authorised.listId,
+            deadline: authorised.deadline!,
           })
           await recordSend(item.id, item.deadline!, subscription.id, now, force)
           return true

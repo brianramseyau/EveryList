@@ -154,11 +154,25 @@ export async function catchUpDeadlineNotifications(
 	if (!getDeadlineNotificationsPreference()) return 0;
 	if (!manual && !getOverdueCatchUpPreference()) return 0;
 
-	const { sent } = await apiPost<{ sent: number }>('/api/v1/push/catch-up', {
-		subscriptionId: getSubscriptionId() ?? undefined,
-		force: manual
-	});
-	return sent;
+	const postCatchUp = () =>
+		apiPost<{ sent: number }>('/api/v1/push/catch-up', {
+			subscriptionId: getSubscriptionId() ?? undefined,
+			force: manual
+		});
+
+	try {
+		return (await postCatchUp()).sent;
+	} catch (error) {
+		// The stored subscription id can belong to a previous account on this
+		// device (logout does not clear it, and login does not replace it). The
+		// server's ownership check answers 404; re-register this device for the
+		// signed-in user and retry once.
+		const status = (error as { status?: number }).status;
+		if (status === 404 && getDeadlineNotificationsPreference()) {
+			if (await requestPermissionAndSubscribe()) return (await postCatchUp()).sent;
+		}
+		throw error;
+	}
 }
 
 /**

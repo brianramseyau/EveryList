@@ -338,7 +338,13 @@ export async function cancelDeadlineNotification(itemId: number): Promise<void> 
 	const pending = await LocalNotifications.getAll({ state: 'SCHEDULED' });
 	const wasPending = pending.notifications.some((notification) => notification.id === itemId);
 	await LocalNotifications.cancel({ notifications: [{ id: itemId }] });
-	if (wasPending) unmarkHandled(itemId);
+	if (wasPending) {
+		// It can fire between the snapshot above and cancel(); a delivered entry
+		// must survive so a later undo does not re-send it.
+		const triggered = await LocalNotifications.getAll({ state: 'TRIGGERED' });
+		const delivered = triggered.notifications.some((notification) => notification.id === itemId);
+		if (!delivered) unmarkHandled(itemId);
+	}
 	if (Capacitor.getPlatform() === 'ios') {
 		await LocalNotifications.removeDeliveredNotificationsById({ ids: [itemId] });
 	}

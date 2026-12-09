@@ -54,6 +54,7 @@ afterEach(() => {
 	vi.useRealTimers();
 	vi.unstubAllGlobals();
 	vi.clearAllMocks();
+	vi.restoreAllMocks();
 });
 
 describe('requestElectronNotificationPermission', () => {
@@ -130,6 +131,24 @@ describe('syncElectronDeadlineNotifications', () => {
 		expect(NotificationSpy).not.toHaveBeenCalled();
 		window.localStorage.setItem('everylist:serverUrl', 'https://a.example.com');
 		expect(getHandledDeadlines()).toEqual({});
+	});
+
+	it('still delivers if storage becomes unreadable before the timer fires', () => {
+		const NotificationSpy = vi.fn();
+		vi.stubGlobal('Notification', NotificationSpy);
+
+		const now = new Date(2026, 8, 5, 12, 0);
+		vi.setSystemTime(now);
+		const list = makeList();
+		const item = makeItem();
+		syncElectronDeadlineNotifications([list], new Map([[1, [item]]]), now);
+		vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+			throw new Error('storage unavailable');
+		});
+
+		vi.advanceTimersByTime(5 * 60 * 1000);
+
+		expect(NotificationSpy).toHaveBeenCalledOnce();
 	});
 
 	it('cancels a timer for an item no longer due (checked off)', () => {
