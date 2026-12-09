@@ -441,6 +441,27 @@ test.group('Deadline catch-up', (group) => {
     assert.lengthOf(sent, 0)
   })
 
+  test("skips a soft-deleted list's overdue items", async ({ client, assert }) => {
+    const owner = await signupAndGetUser(client)
+    const list = await createDeadlineList(client, owner.token)
+    await createItem(client, owner.token, list.id, 'Overdue', deadlineIn({ minutes: -30 }))
+    await subscribe(client, owner.token, 'https://push.example.com/catch-up-deleted-list')
+    const sent: { endpoint: string }[] = []
+    recordSends(sent)
+
+    const deleted = await client
+      .delete(`/api/v1/lists/${list.id}`)
+      .header('Authorization', `Bearer ${owner.token}`)
+    assert.equal(deleted.status(), 204)
+
+    const response = await client
+      .post('/api/v1/push/catch-up')
+      .header('Authorization', `Bearer ${owner.token}`)
+      .json({ force: true })
+    assert.equal(bodyData<{ sent: number }>(response).sent, 0)
+    assert.lengthOf(sent, 0)
+  })
+
   test('is a no-op for a user with no lists, no deadline list, or no subscription', async ({
     client,
     assert,

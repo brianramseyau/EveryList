@@ -38,6 +38,10 @@ function armTimeout(notification: ScheduledDeadlineNotification): void {
 		}
 		scheduledTimeouts.delete(notification.itemId);
 		new Notification(notification.title, { body: notification.body });
+		// Mark only once the reminder has actually been shown. An armed timer
+		// isn't a delivered reminder: quitting the app before it fires drops the
+		// timer, so the next launch's catch-up must still pick the item up.
+		markHandled(notification.itemId, notification.deadline);
 	}, delay);
 	/* v8 ignore stop */
 	scheduledTimeouts.set(notification.itemId, handle);
@@ -76,7 +80,6 @@ export function syncElectronDeadlineNotifications(
 		const existing = scheduledTimeouts.get(notification.itemId);
 		if (existing) clearTimeout(existing);
 		armTimeout(notification);
-		markHandled(notification.itemId, notification.deadline);
 	}
 
 	pruneHandled(liveItemIds(itemsByListId));

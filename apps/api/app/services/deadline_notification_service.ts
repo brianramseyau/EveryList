@@ -69,13 +69,42 @@ export function isNotificationDue(deadline: string, now: DateTime): boolean {
 }
 
 /**
+ * Serialises the two send paths (the periodic scheduler and the user-triggered
+ * catch-up) against each other. Both read the send log, push, then record, so
+ * two overlapping runs could otherwise push the same item to the same
+ * subscription before either recorded it — the unique insert would only fail
+ * *after* the duplicate push had gone out. A single in-process queue is enough:
+ * this app runs one process and SQLite is the only store. A failed task still
+ * releases the queue, so a transient failure doesn't wedge later sends.
+ */
+let sendQueue: Promise<void> = Promise.resolve()
+
+async function serialiseSend<T>(task: () => Promise<T>): Promise<T> {
+  const previous = sendQueue
+  let release!: () => void
+  sendQueue = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  await previous
+  try {
+    return await task()
+  } finally {
+    release()
+  }
+}
+
+/**
  * Checked periodically by `start/deadline_notification_scheduler.ts`. Finds
  * every unchecked item with a due deadline on a list with `useDeadline` on,
  * and sends a Web Push notification to every list member's subscribed
  * devices that hasn't already been notified for that item (see
  * `deadline_notification_sends`).
  */
-export async function sendDueDeadlineNotifications(now: DateTime = DateTime.now()): Promise<void> {
+export function sendDueDeadlineNotifications(now: DateTime = DateTime.now()): Promise<void> {
+  return serialiseSend(() => runDueDeadlineNotifications(now))
+}
+
+async function runDueDeadlineNotifications(now: DateTime): Promise<void> {
   const nowIso = nowLocalMinuteIso(now)
 
   const candidates = await Item.query()
@@ -172,9 +201,17 @@ export interface CatchUpOptions {
  * send row rather than adding a second one (the unique index is per
  * item+subscription). Returns how many pushes were sent.
  */
-export async function sendOverdueNotificationsForUser(
+export function sendOverdueNotificationsForUser(
   userId: number,
   now: DateTime = DateTime.now(),
+  options: CatchUpOptions = {}
+): Promise<number> {
+  return serialiseSend(() => runOverdueNotificationsForUser(userId, now, options))
+}
+
+async function runOverdueNotificationsForUser(
+  userId: number,
+  now: DateTime,
   options: CatchUpOptions = {}
 ): Promise<number> {
   const { subscriptionId, force = false } = options
@@ -188,6 +225,7 @@ export async function sendOverdueNotificationsForUser(
       members.map((member) => member.listId)
     )
     .where('useDeadline', true)
+    .whereNull('deletedAt')
   if (lists.length === 0) return 0
 
   const subscriptionQuery = PushSubscription.query().where('userId', userId)

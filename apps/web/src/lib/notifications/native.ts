@@ -48,6 +48,14 @@ function isOwnNotification(notification: { extra?: unknown }): boolean {
 	return extra?.source === SOURCE;
 }
 
+/** Catch-up reminders are scheduled for ~now+1s (PLAN_38). A resync's cancel
+ * pass must leave them alone, or a refresh that overlaps that one-second window
+ * would cancel the reminder before it fires. */
+function isCatchUpNotification(notification: { extra?: unknown }): boolean {
+	const extra = notification.extra as { catchUp?: boolean } | undefined;
+	return extra?.catchUp === true;
+}
+
 // Provably covered in isolation (run native.svelte.spec.ts alone and this
 // function reports 100%) — sync.svelte.spec.ts's `vi.mock('./native', …)`
 // corrupts this function's V8 attribution once merged into the full suite,
@@ -100,7 +108,10 @@ export async function syncNativeDeadlineNotifications(
 
 	const pending = await LocalNotifications.getPending();
 	const toCancel = pending.notifications.filter(
-		(notification) => isOwnNotification(notification) && !dueIds.has(notification.id)
+		(notification) =>
+			isOwnNotification(notification) &&
+			!isCatchUpNotification(notification) &&
+			!dueIds.has(notification.id)
 	);
 	if (toCancel.length > 0) {
 		await LocalNotifications.cancel({ notifications: toCancel.map(({ id }) => ({ id })) });
@@ -142,7 +153,7 @@ export async function notifyOverdueNativeDeadlineNotifications(
 	if (overdue.length === 0) return 0;
 
 	const at = new Date(now.getTime() + 1000);
-	await scheduleNativeNotifications(overdue, () => at);
+	await scheduleNativeNotifications(overdue, () => at, true);
 	for (const notification of overdue) {
 		markHandled(notification.itemId, notification.deadline);
 	}
@@ -161,7 +172,8 @@ function liveItemIds(itemsByListId: Map<number, ItemDto[]>): Set<number> {
  * catch-up — same notification shape, only the trigger instant differs. */
 async function scheduleNativeNotifications(
 	notifications: ScheduledDeadlineNotification[],
-	at: (notification: ScheduledDeadlineNotification) => Date = (notification) => notification.at
+	at: (notification: ScheduledDeadlineNotification) => Date = (notification) => notification.at,
+	catchUp = false
 ): Promise<void> {
 	// Android's plugin looks up this batch's `actionTypeId` synchronously while building each
 	// notification and, with no try/catch around its scheduling loop, an unregistered type
@@ -183,7 +195,8 @@ async function scheduleNativeNotifications(
 				listId: notification.listId,
 				itemId: notification.itemId,
 				source: SOURCE,
-				deadline: notification.deadline
+				deadline: notification.deadline,
+				...(catchUp ? { catchUp: true } : {})
 			}
 		}))
 	});

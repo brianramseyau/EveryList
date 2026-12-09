@@ -73,14 +73,16 @@
 		if (loggedIn && getDeadlineNotificationsPreference()) void resyncDeadlineNotifications();
 	}
 
-	/** Automatic "catch up on overdue items" pass (PLAN_38): surfaces unchecked
-	 * items whose deadline passed while this device wasn't scheduling for them
-	 * (reset/reinstall, never-synced item, server downtime). Runs on launch and
-	 * native resume only — never on the 5-minute resync interval — and only when
-	 * the user has notifications on and the catch-up sub-setting enabled. */
-	function catchUpOnOpen() {
+	/** Launch/resume variant: resync first, then catch up on overdue items.
+	 * Awaiting the resync matters on native — its cancel pass must finish before
+	 * catch-up schedules its now+1s reminders, or a concurrent resync could
+	 * cancel the fresh reminder before it fires (PLAN_38). Both passes swallow
+	 * their own failures so a launch never surfaces an unhandled rejection. */
+	async function refreshDeadlineNotifications() {
+		if (!loggedIn || !getDeadlineNotificationsPreference()) return;
+		await resyncDeadlineNotifications().catch(() => {});
 		if (!shouldAutoCatchUpDeadlineNotifications(loggedIn)) return;
-		void catchUpDeadlineNotifications().catch(() => {});
+		await catchUpDeadlineNotifications().catch(() => {});
 	}
 
 	// Matches the server scheduler's own minute-ish granularity closely enough that a change
@@ -166,8 +168,7 @@
 		disablePinchZoom();
 		refreshAuth();
 		syncBadge();
-		syncDeadlineNotifications();
-		catchUpOnOpen();
+		void refreshDeadlineNotifications();
 		// Native deep links (PLAN_18_PHASE_ANDROID_HOME_SCREEN_WIDGET.md): the Android widget's "open item" tap hands us
 		// `everylist://lists/<id>/items/<itemId>`, which the native shell funnels back into the
 		// WebView as this event. Route it to the item editor. Gated to the native build — the
@@ -210,10 +211,7 @@
 					void goto(`${itemPath}?reschedule=1`);
 				}
 			);
-			resumeHandle = App.addListener('resume', () => {
-				syncDeadlineNotifications();
-				catchUpOnOpen();
-			});
+			resumeHandle = App.addListener('resume', () => void refreshDeadlineNotifications());
 			deepLinkHandle = App.addListener('appUrlOpen', ({ url }) => {
 				if (!loggedIn) return;
 				// `everylist://lists/<id>/items/<itemId>` — the Android widget's "open item" tap.

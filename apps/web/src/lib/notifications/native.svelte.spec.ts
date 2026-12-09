@@ -209,6 +209,18 @@ describe('syncNativeDeadlineNotifications', () => {
 		expect(LocalNotifications.cancel).not.toHaveBeenCalled();
 	});
 
+	it('does not cancel a pending catch-up reminder (its one-second window can overlap a resync)', async () => {
+		vi.mocked(LocalNotifications.getPending).mockResolvedValue({
+			notifications: [
+				{ id: 1, title: '', body: '', extra: { source: 'deadline', catchUp: true } } as never
+			]
+		});
+
+		await syncNativeDeadlineNotifications([makeList()], new Map(), now);
+
+		expect(LocalNotifications.cancel).not.toHaveBeenCalled();
+	});
+
 	it('does not call schedule when nothing is due', async () => {
 		vi.mocked(LocalNotifications.getPending).mockResolvedValue({ notifications: [] });
 
@@ -288,7 +300,8 @@ describe('notifyOverdueNativeDeadlineNotifications', () => {
 						listId: 1,
 						itemId: 1,
 						source: 'deadline',
-						deadline: '2026-09-05T11:00'
+						deadline: '2026-09-05T11:00',
+						catchUp: true
 					}
 				}
 			]

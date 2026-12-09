@@ -2,9 +2,15 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { getHandledDeadlines, markHandled, pruneHandled, resetHandledForTesting } from './handled';
 
 const STORAGE_KEY = 'everylist:deadline-notification-handled';
+const SERVER_URL_KEY = 'everylist:serverUrl';
+
+function setServer(url: string): void {
+	window.localStorage.setItem(SERVER_URL_KEY, url);
+}
 
 afterEach(() => {
 	resetHandledForTesting();
+	window.localStorage.removeItem(SERVER_URL_KEY);
 	vi.restoreAllMocks();
 });
 
@@ -42,18 +48,43 @@ describe('handled deadline ledger', () => {
 		expect(setItem).not.toHaveBeenCalled();
 	});
 
-	it('treats corrupt JSON as an empty ledger', () => {
+	it('namespaces entries by server, so switching servers does not skip unrelated items', () => {
+		setServer('https://a.example.com');
+		markHandled(1, '2026-12-08T09:00');
+		expect(getHandledDeadlines()).toEqual({ 1: '2026-12-08T09:00' });
+
+		setServer('https://b.example.com');
+		expect(getHandledDeadlines()).toEqual({});
+		markHandled(1, '2026-12-08T09:00');
+		expect(getHandledDeadlines()).toEqual({ 1: '2026-12-08T09:00' });
+
+		setServer('https://a.example.com');
+		expect(getHandledDeadlines()).toEqual({ 1: '2026-12-08T09:00' });
+	});
+
+	it('treats a corrupt stored value as an empty ledger', () => {
 		window.localStorage.setItem(STORAGE_KEY, 'not json');
 		expect(getHandledDeadlines()).toEqual({});
 	});
 
-	it('treats a non-object JSON value as an empty ledger', () => {
+	it('treats a non-object stored value as an empty ledger', () => {
 		window.localStorage.setItem(STORAGE_KEY, '"hello"');
 		expect(getHandledDeadlines()).toEqual({});
 	});
 
-	it('treats a null JSON value as an empty ledger', () => {
+	it('treats a null stored value as an empty ledger', () => {
 		window.localStorage.setItem(STORAGE_KEY, 'null');
 		expect(getHandledDeadlines()).toEqual({});
+	});
+
+	it('ignores a non-object entry for the current server and can replace it', () => {
+		const key = window.location.origin;
+		window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ [key]: 'nope' }));
+
+		expect(getHandledDeadlines()).toEqual({});
+		expect(() => pruneHandled(new Set())).not.toThrow();
+
+		markHandled(1, '2026-12-08T09:00');
+		expect(getHandledDeadlines()).toEqual({ 1: '2026-12-08T09:00' });
 	});
 });

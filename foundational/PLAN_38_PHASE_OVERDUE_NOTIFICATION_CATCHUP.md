@@ -4,7 +4,7 @@
 
 PLAN_26 delivers deadline notifications three ways: server Web Push for the
 PWA, and on-device local scheduling for native (Capacitor) and Electron. All
-of them only ever fire for a deadline that has *not yet passed*: the local
+of them only ever fire for a deadline that has _not yet passed_: the local
 schedulers skip `at <= now` (`scheduled-deadlines.ts#computeScheduledDeadlines`)
 and the Web Push scheduler only covers a narrow window (`isNotificationDue` —
 15 minutes late for a timed deadline, the rest of the calendar day for a
@@ -15,7 +15,7 @@ passed with no notification delivered is never surfaced again. The main ways
 to get there:
 
 - **Factory reset / reinstall.** Local OS alarms and the app's own storage are
-  wiped. (A mere *reboot* is already handled: the patched
+  wiped. (A mere _reboot_ is already handled: the patched
   `@capacitor/local-notifications` `LocalNotificationRestoreReceiver` re-arms
   saved alarms and fires ones that would have fired while the device was off;
   iOS persists local notifications itself.)
@@ -50,8 +50,8 @@ notifications are first enabled, and on demand from Settings.
   keeps a long-forgotten backlog from producing a storm while still surfacing
   recent misses automatically.
 - **User setting:** a persisted on/off sub-setting, nested under Deadline
-  notifications (same "sub-item" shape as *Learn item categories* under
-  *Categories*). Default **on**; it gates both automatic catch-up and the
+  notifications (same "sub-item" shape as _Learn item categories_ under
+  _Categories_). Default **on**; it gates both automatic catch-up and the
   manual button. Turning the parent notification setting off hides the
   sub-item but keeps its stored value.
 - **Platforms:** native, PWA, desktop.
@@ -67,7 +67,7 @@ notifications are first enabled, and on demand from Settings.
   handled, and — unless forced — no older than `maxAgeDays`.
 - `lib/notifications/native.ts` — `notifyOverdueNativeDeadlineNotifications`:
   schedules each at ~now+1s through `LocalNotifications` (same `source:
-  'deadline'` tag/action types, id = item id) and marks it handled.
+'deadline'` tag/action types, id = item id) and marks it handled.
   `syncNativeDeadlineNotifications` also marks future items handled and prunes
   the ledger to the live item set.
 - `lib/notifications/electron.ts` — equivalent
@@ -109,10 +109,30 @@ notifications are first enabled, and on demand from Settings.
   per platform, the preference + gating helper (including the no-`window`
   SSR guard), and Settings sub-row visibility/toggle/button/feedback.
 - API: unit coverage for the overdue/window helpers; functional coverage for
-  the endpoint (sends, future/checked/`useDeadline`-off skips, 7-day window,
-  sends-log dedupe, force re-send with one row, subscription scoping and
-  ownership/404).
+  the endpoint (sends, future/checked/`useDeadline`-off/soft-deleted-list
+  skips, 7-day window, sends-log dedupe, force re-send with one row,
+  subscription scoping and ownership/404).
 - `pnpm check` before opening a PR.
+
+## Post-review refinements
+
+- **Soft-deleted lists:** the catch-up query filters `.whereNull('deletedAt')`
+  on lists — a deleted list retains its memberships/items, but must not notify.
+- **Shared send serialisation:** the scheduler and the catch-up endpoint both
+  read the send log, push, then record. A module-level queue serialises the two
+  paths in-process, so two overlapping runs can't push the same item to the
+  same subscription before either records it. The queue releases on failure.
+- **Ledger is server-scoped:** entries are namespaced by server identity
+  (configured server URL on native/Electron, the origin on the PWA), so
+  switching servers can't make server A's ledger skip server B's unrelated
+  items with the same id.
+- **Electron marks handled on delivery, not on arm:** an armed timer isn't a
+  delivered reminder. Explicitly quitting the app drops the timer, so the item
+  stays unhandled and the next launch's catch-up can surface it.
+- **Native catch-up reminders are tagged `catchUp: true`** and excluded from the
+  resync cancel pass. A launch/resume refresh now also awaits the resync before
+  catching up, but the tag closes the residual one-second window where a second
+  refresh could cancel a just-scheduled reminder.
 
 ## Out of scope
 

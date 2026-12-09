@@ -93,6 +93,25 @@ describe('syncElectronDeadlineNotifications', () => {
 		});
 	});
 
+	it('records the ledger only once the timer fires, so a quit-before-fire can still catch up', () => {
+		const NotificationSpy = vi.fn();
+		vi.stubGlobal('Notification', NotificationSpy);
+
+		const now = new Date(2026, 8, 5, 12, 0);
+		vi.setSystemTime(now);
+		const list = makeList();
+		const item = makeItem();
+		syncElectronDeadlineNotifications([list], new Map([[1, [item]]]), now);
+
+		expect(NotificationSpy).not.toHaveBeenCalled();
+		expect(getHandledDeadlines()).toEqual({});
+
+		vi.advanceTimersByTime(5 * 60 * 1000);
+
+		expect(NotificationSpy).toHaveBeenCalledOnce();
+		expect(getHandledDeadlines()).toEqual({ 1: '2026-09-05T12:05' });
+	});
+
 	it('cancels a timer for an item no longer due (checked off)', () => {
 		const NotificationSpy = vi.fn();
 		vi.stubGlobal('Notification', NotificationSpy);
