@@ -138,6 +138,20 @@ async function recordSend(
   }
 }
 
+/** Re-reads the item and its list immediately before a send, so a check-off,
+ * delete, deadline edit or `useDeadline` toggle that happened while an earlier
+ * push was in flight cannot send a stale reminder. */
+async function itemStillPushable(itemId: number, sentDeadline: string): Promise<boolean> {
+  const current = await Item.query()
+    .where('id', itemId)
+    .where('deadline', sentDeadline)
+    .where('checked', false)
+    .whereNull('deletedAt')
+    .whereHas('list', (query) => query.where('useDeadline', true))
+    .first()
+  return current !== null
+}
+
 /**
  * Checked periodically by `start/deadline_notification_scheduler.ts`. Finds
  * every unchecked item with a due deadline on a list with `useDeadline` on,
@@ -173,6 +187,7 @@ export async function sendDueDeadlineNotifications(now: DateTime = DateTime.now(
             .where('pushSubscriptionId', subscription.id)
             .first()
           if (already) return
+          if (!(await itemStillPushable(item.id, item.deadline!))) return
 
           await sendPush(subscription, {
             title: item.name,
@@ -295,6 +310,7 @@ export async function sendOverdueNotificationsForUser(
               .first()
             if (already) return false
           }
+          if (!(await itemStillPushable(item.id, item.deadline!))) return false
 
           await sendPush(subscription, {
             title: item.name,

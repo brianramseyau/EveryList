@@ -15,7 +15,7 @@ import {
 	type CatchUpOptions,
 	type ScheduledDeadlineNotification
 } from './scheduled-deadlines';
-import { getHandledDeadlines, markHandledMany, unmarkHandled } from './handled';
+import { getHandledDeadlines, markHandledMany, unmarkHandled, unmarkHandledMany } from './handled';
 
 /** The native handoff for dismissing an already-*shown* deadline notification (Android-only —
  * see `cancelDeadlineNotification`'s doc comment for why `LocalNotifications.cancel()` alone
@@ -58,11 +58,22 @@ function isCatchUpNotification(notification: { extra?: unknown }): boolean {
 
 /** A cancelled pending notification was never delivered — drop its ledger entry
  * so a later catch-up can still surface the item. */
+/** Monotonic per-item cancellation marker. A catch-up pass that was already
+ * waiting to schedule an item when it was checked off can compare the marker
+ * before/after and cancel just that item's fresh reminder. */
+let cancellationVersion = 0;
+const cancelledAtVersion = new Map<number, number>();
+
+function recordCancellation(itemId: number): void {
+	cancelledAtVersion.set(itemId, ++cancellationVersion);
+}
+
 function unmarkCancelled(notifications: { extra?: unknown }[]): void {
-	for (const notification of notifications) {
-		const extra = notification.extra as { itemId?: number; deadline?: string };
-		if (extra.itemId !== undefined) unmarkHandled(extra.itemId, extra.deadline);
-	}
+	const entries = notifications
+		.map((notification) => notification.extra as { itemId?: number; deadline?: string })
+		.filter((extra) => extra.itemId !== undefined)
+		.map((extra) => ({ itemId: extra.itemId!, deadline: extra.deadline }));
+	unmarkHandledMany(entries);
 }
 
 // Provably covered in isolation (run native.svelte.spec.ts alone and this
@@ -168,9 +179,24 @@ export async function notifyOverdueNativeDeadlineNotifications(
 	if (overdue.length === 0) return 0;
 
 	const at = new Date(now.getTime() + 1000);
+	const startedAtVersion = cancellationVersion;
 	await scheduleNativeNotifications(overdue, () => at, true);
-	markHandledMany(overdue.map((n) => ({ itemId: n.itemId, deadline: n.deadline })));
-	return overdue.length;
+	let scheduled = 0;
+	for (const notification of overdue) {
+		const cancelledDuringWait =
+			(cancelledAtVersion.get(notification.itemId) ?? 0) > startedAtVersion;
+		if (cancelledDuringWait) {
+			await LocalNotifications.cancel({ notifications: [{ id: notification.itemId }] });
+			continue;
+		}
+		scheduled += 1;
+	}
+	markHandledMany(
+		overdue
+			.filter((n) => (cancelledAtVersion.get(n.itemId) ?? 0) <= startedAtVersion)
+			.map((n) => ({ itemId: n.itemId, deadline: n.deadline }))
+	);
+	return scheduled;
 }
 
 /** Shared scheduling step for both the future-deadline sync and the overdue
@@ -222,6 +248,10 @@ export async function cancelAllNativeDeadlineNotifications(): Promise<void> {
 	const ours = pending.notifications.filter(isOwnNotification);
 	if (ours.length === 0) return;
 	await LocalNotifications.cancel({ notifications: ours.map(({ id }) => ({ id })) });
+	const itemIds = ours
+		.map((notification) => (notification.extra as { itemId?: number } | undefined)?.itemId)
+		.filter((id): id is number => id !== undefined);
+	for (const itemId of itemIds) recordCancellation(itemId);
 	unmarkCancelled(ours);
 }
 
@@ -235,6 +265,10 @@ export async function cancelCatchUpNativeDeadlineNotifications(): Promise<void> 
 	);
 	if (ours.length === 0) return;
 	await LocalNotifications.cancel({ notifications: ours.map(({ id }) => ({ id })) });
+	const itemIds = ours
+		.map((notification) => (notification.extra as { itemId?: number } | undefined)?.itemId)
+		.filter((id): id is number => id !== undefined);
+	for (const itemId of itemIds) recordCancellation(itemId);
 	unmarkCancelled(ours);
 }
 
@@ -298,8 +332,13 @@ async function completeFromNotification(listId: number, itemId: number): Promise
  * direct fix already — `removeDeliveredNotificationsById` — so no extra native plugin is needed
  * there. */
 export async function cancelDeadlineNotification(itemId: number): Promise<void> {
+	recordCancellation(itemId);
+	// Only a still-pending alarm is undelivered; an already-delivered reminder
+	// keeps its ledger entry so a later undo does not re-send it.
+	const pending = await LocalNotifications.getAll({ state: 'SCHEDULED' });
+	const wasPending = pending.notifications.some((notification) => notification.id === itemId);
 	await LocalNotifications.cancel({ notifications: [{ id: itemId }] });
-	unmarkHandled(itemId);
+	if (wasPending) unmarkHandled(itemId);
 	if (Capacitor.getPlatform() === 'ios') {
 		await LocalNotifications.removeDeliveredNotificationsById({ ids: [itemId] });
 	}

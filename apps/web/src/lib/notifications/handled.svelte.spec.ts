@@ -4,7 +4,8 @@ import {
 	markHandled,
 	markHandledMany,
 	resetHandledForTesting,
-	unmarkHandled
+	unmarkHandled,
+	unmarkHandledMany
 } from './handled';
 
 const STORAGE_KEY = 'everylist:deadline-notification-handled';
@@ -99,6 +100,42 @@ describe('handled deadline ledger', () => {
 		markHandled(1, '2026-09-05T11:00');
 		expect(() => unmarkHandled(2)).not.toThrow();
 		expect(getHandledDeadlines()).toEqual({ 1: '2026-09-05T11:00' });
+	});
+
+	it('rejects an array-shaped ledger', () => {
+		window.localStorage.setItem(STORAGE_KEY, '[]');
+		expect(getHandledDeadlines()).toEqual({});
+
+		markHandled(1, 'd');
+		expect(getHandledDeadlines()).toEqual({ 1: 'd' });
+	});
+
+	it('rejects an array-shaped server entry', () => {
+		window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ [window.location.origin]: [] }));
+		expect(getHandledDeadlines()).toEqual({});
+
+		markHandled(1, 'd');
+		expect(getHandledDeadlines()).toEqual({ 1: 'd' });
+	});
+
+	it('removes a batch of cancelled entries, leaving newer deadlines', () => {
+		markHandled(1, 'a');
+		markHandled(2, 'b');
+		markHandled(3, 'c');
+
+		unmarkHandledMany([
+			{ itemId: 1, deadline: 'a' },
+			{ itemId: 2, deadline: 'wrong' },
+			{ itemId: 3 }
+		]);
+
+		expect(getHandledDeadlines()).toEqual({ 2: 'b' });
+	});
+
+	it('ignores an empty cancel batch', () => {
+		markHandled(1, 'a');
+		unmarkHandledMany([]);
+		expect(getHandledDeadlines()).toEqual({ 1: 'a' });
 	});
 
 	it('treats a corrupt stored value as an empty ledger', () => {

@@ -43,7 +43,8 @@ const {
 	getDeadlineNotificationsPreference,
 	getOverdueCatchUpPreference,
 	setOverdueCatchUpPreference,
-	shouldAutoCatchUpDeadlineNotifications
+	shouldAutoCatchUpDeadlineNotifications,
+	shouldCatchUpAfterLogin
 } = await import('./sync');
 
 function reset() {
@@ -109,6 +110,20 @@ describe('resyncDeadlineNotifications', () => {
 			new Map([[1, [{ id: 10 }]]]),
 			now
 		);
+	});
+
+	it('aborts the resync if the server changes while loading', async () => {
+		vi.mocked(Capacitor.isNativePlatform).mockReturnValue(true);
+		vi.mocked(fetchLists).mockImplementation(async () => {
+			window.localStorage.setItem('everylist:serverUrl', 'https://b.example.com');
+			return [{ id: 1, useDeadline: true }] as never;
+		});
+		vi.mocked(fetchItems).mockResolvedValue([]);
+		window.localStorage.setItem('everylist:serverUrl', 'https://a.example.com');
+
+		await resyncDeadlineNotifications();
+
+		expect(native.syncNativeDeadlineNotifications).not.toHaveBeenCalled();
 	});
 
 	it('syncs electron instead of native when on desktop', async () => {
@@ -261,6 +276,15 @@ describe('disableDeadlineNotifications', () => {
 describe('getDeadlineNotificationsPreference', () => {
 	it('defaults to false', () => {
 		expect(getDeadlineNotificationsPreference()).toBe(false);
+	});
+});
+
+describe('shouldCatchUpAfterLogin', () => {
+	it('is true only on a logged-out to logged-in transition', () => {
+		expect(shouldCatchUpAfterLogin(false, true)).toBe(true);
+		expect(shouldCatchUpAfterLogin(true, true)).toBe(false);
+		expect(shouldCatchUpAfterLogin(false, false)).toBe(false);
+		expect(shouldCatchUpAfterLogin(true, false)).toBe(false);
 	});
 });
 

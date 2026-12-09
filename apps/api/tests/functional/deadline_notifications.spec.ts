@@ -476,6 +476,91 @@ test.group('Deadline catch-up', (group) => {
     assert.lengthOf(sent, 0)
   })
 
+  test('the scheduler also skips an item checked off during an earlier push', async ({
+    client,
+    assert,
+  }) => {
+    const owner = await signupAndGetUser(client)
+    const list = await createDeadlineList(client, owner.token)
+    const first = await createItem(
+      client,
+      owner.token,
+      list.id,
+      'First',
+      deadlineIn({ minutes: -5 })
+    )
+    const second = await createItem(
+      client,
+      owner.token,
+      list.id,
+      'Second',
+      deadlineIn({ minutes: -5 })
+    )
+    await subscribe(client, owner.token, 'https://push.example.com/scheduler-eligibility')
+
+    let pushes = 0
+    let pushedId = 0
+    webpush.sendNotification = (async (_subscription: unknown, payload: unknown) => {
+      pushes += 1
+      const { itemId } = JSON.parse(payload as string) as { itemId: number }
+      pushedId = itemId
+      const other = itemId === first.id ? second.id : first.id
+      await Item.query().where('id', other).update({ checked: true })
+      return { statusCode: 201, headers: {}, body: '' }
+    }) as typeof webpush.sendNotification
+
+    await sendDueDeadlineNotifications(DateTime.now())
+
+    assert.equal(pushes, 1)
+    const skippedId = pushedId === first.id ? second.id : first.id
+    assert.lengthOf(await DeadlineNotificationSend.query().where('itemId', skippedId), 0)
+    assert.lengthOf(await DeadlineNotificationSend.query().where('itemId', pushedId), 1)
+  })
+
+  test('skips an item checked off while an earlier push was in flight', async ({
+    client,
+    assert,
+  }) => {
+    const owner = await signupAndGetUser(client)
+    const list = await createDeadlineList(client, owner.token)
+    const first = await createItem(
+      client,
+      owner.token,
+      list.id,
+      'First',
+      deadlineIn({ minutes: -30 })
+    )
+    const second = await createItem(
+      client,
+      owner.token,
+      list.id,
+      'Second',
+      deadlineIn({ minutes: -30 })
+    )
+    await subscribe(client, owner.token, 'https://push.example.com/catch-up-eligibility')
+
+    let pushes = 0
+    let pushedId = 0
+    webpush.sendNotification = (async (_subscription: unknown, payload: unknown) => {
+      pushes += 1
+      const { itemId } = JSON.parse(payload as string) as { itemId: number }
+      pushedId = itemId
+      const other = itemId === first.id ? second.id : first.id
+      await Item.query().where('id', other).update({ checked: true })
+      return { statusCode: 201, headers: {}, body: '' }
+    }) as typeof webpush.sendNotification
+
+    const response = await client
+      .post('/api/v1/push/catch-up')
+      .header('Authorization', `Bearer ${owner.token}`)
+      .json({})
+    assert.equal(bodyData<{ sent: number }>(response).sent, 1)
+    assert.equal(pushes, 1)
+    const skippedId = pushedId === first.id ? second.id : first.id
+    assert.lengthOf(await DeadlineNotificationSend.query().where('itemId', skippedId), 0)
+    assert.lengthOf(await DeadlineNotificationSend.query().where('itemId', pushedId), 1)
+  })
+
   test("skips a soft-deleted list's overdue items", async ({ client, assert }) => {
     const owner = await signupAndGetUser(client)
     const list = await createDeadlineList(client, owner.token)

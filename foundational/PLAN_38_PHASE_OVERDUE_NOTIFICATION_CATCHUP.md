@@ -177,6 +177,25 @@ notifications are first enabled, and on demand from Settings.
   work; fixing it needs a native-to-JS bookkeeping bridge and is tracked as a
   follow-up rather than expanding this PR further.
 
+- **Per-send eligibility re-check:** inside the per-pair lock the server reloads
+  the item and its list (deadline, checked, deleted, `useDeadline`) immediately
+  before pushing, so a check-off/delete/edit that happens while an earlier push
+  is in flight can't send a stale reminder. The post-send record re-check still
+  keeps delivery evidence when the check-off happens after the push began.
+- **Ledger decoding rejects arrays** as well as non-objects, so a corrupt `[]`
+  value can't silently swallow namespaced writes.
+- **Native cancellation versioning:** check-off records a per-item cancellation
+  marker; a catch-up pass that was waiting to schedule that item compares the
+  marker after scheduling and cancels just that fresh reminder.
+- **`cancelDeadlineNotification` only unmarks a still-scheduled alarm** (checked
+  via `getAll({ state: 'SCHEDULED' })`); an already-delivered reminder keeps its
+  ledger entry so Undo doesn't re-send it.
+- **Batch cancellations** (`unmarkHandledMany`) read/write the ledger once per
+  cancel pass.
+- **Resync is server-bound too:** it captures `serverIdentity()` before fetching
+  and aborts if the server changed during the fetch, so handled writes can't
+  land under the wrong namespace.
+
 ## Out of scope
 
 - A configurable catch-up window (fixed at 7 days for now).

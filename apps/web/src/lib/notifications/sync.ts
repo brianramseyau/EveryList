@@ -68,7 +68,10 @@ export async function resyncDeadlineNotifications(now: Date = new Date()): Promi
 	const platform = notificationPlatform();
 	if (platform !== 'native' && platform !== 'electron') return;
 
+	const server = serverIdentity();
 	const { lists, itemsByListId } = await loadDeadlineItems();
+	// A server switch during the fetch must not write A's items into B's ledger.
+	if (serverIdentity() !== server) return;
 
 	if (platform === 'native') {
 		await syncNativeDeadlineNotifications(lists, itemsByListId, now);
@@ -268,6 +271,13 @@ export function setOverdueCatchUpPreference(enabled: boolean): void {
  * only for a logged-in user who has notifications on and hasn't turned the
  * catch-up sub-setting off. Kept as its own helper so the gating is testable
  * without mounting the root layout. */
+/** Whether an auth transition should trigger a fresh catch-up pass — true only
+ * when a logged-out session becomes logged in (launch already covers an
+ * authenticated start). */
+export function shouldCatchUpAfterLogin(wasLoggedIn: boolean, nowLoggedIn: boolean): boolean {
+	return !wasLoggedIn && nowLoggedIn;
+}
+
 export function shouldAutoCatchUpDeadlineNotifications(loggedIn: boolean): boolean {
 	return loggedIn && getDeadlineNotificationsPreference() && getOverdueCatchUpPreference();
 }

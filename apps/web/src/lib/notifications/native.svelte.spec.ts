@@ -359,6 +359,7 @@ describe('notifyOverdueNativeDeadlineNotifications', () => {
 	beforeEach(() => {
 		resetHandledForTesting();
 		vi.mocked(LocalNotifications.schedule).mockResolvedValue({ notifications: [] });
+		vi.mocked(LocalNotifications.getAll).mockResolvedValue({ notifications: [] });
 	});
 
 	it('schedules an overdue unhandled item immediately and records it', async () => {
@@ -421,6 +422,24 @@ describe('notifyOverdueNativeDeadlineNotifications', () => {
 		);
 
 		expect(count).toBe(1);
+	});
+
+	it('cancels a reminder for an item checked off while scheduling was waiting', async () => {
+		const item = makeItem({ id: 1, deadline: '2026-09-05T11:00' });
+		vi.mocked(LocalNotifications.registerActionTypes).mockImplementationOnce(async () => {
+			await cancelDeadlineNotification(1);
+		});
+
+		const count = await notifyOverdueNativeDeadlineNotifications(
+			[makeList()],
+			new Map([[1, [item]]]),
+			now,
+			{ maxAgeDays: 7 }
+		);
+
+		expect(count).toBe(0);
+		expect(LocalNotifications.cancel).toHaveBeenCalledWith({ notifications: [{ id: 1 }] });
+		expect(getHandledDeadlines()).toEqual({});
 	});
 
 	it('skips items older than the max age window', async () => {
@@ -501,6 +520,10 @@ describe('cancelAllNativeDeadlineNotifications', () => {
 });
 
 describe('cancelDeadlineNotification', () => {
+	beforeEach(() => {
+		vi.mocked(LocalNotifications.getAll).mockResolvedValue({ notifications: [] });
+	});
+
 	afterEach(() => {
 		capacitorMock.getPlatform.mockReturnValue('android');
 	});
@@ -536,13 +559,25 @@ describe('cancelDeadlineNotification', () => {
 		expect(capacitorMock.registerPlugin).not.toHaveBeenCalled();
 	});
 
-	it('unmarks the ledger entry, since a cancelled reminder was never delivered', async () => {
+	it('unmarks a cancelled alarm that had not been delivered', async () => {
 		capacitorMock.getPlatform.mockReturnValue('web');
+		vi.mocked(LocalNotifications.getAll).mockResolvedValue({
+			notifications: [{ id: 5 }] as never
+		});
 		markHandled(5, '2026-09-05T11:00');
 
 		await cancelDeadlineNotification(5);
 
 		expect(getHandledDeadlines()).toEqual({});
+	});
+
+	it('keeps the ledger entry for an already-delivered reminder', async () => {
+		capacitorMock.getPlatform.mockReturnValue('web');
+		markHandled(5, '2026-09-05T11:00');
+
+		await cancelDeadlineNotification(5);
+
+		expect(getHandledDeadlines()).toEqual({ 5: '2026-09-05T11:00' });
 	});
 });
 

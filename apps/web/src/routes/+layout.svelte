@@ -35,6 +35,7 @@
 	import {
 		catchUpDeadlineNotifications,
 		getDeadlineNotificationsPreference,
+		shouldCatchUpAfterLogin,
 		resyncDeadlineNotifications,
 		shouldAutoCatchUpDeadlineNotifications
 	} from '$lib/notifications/sync';
@@ -311,7 +312,7 @@
 		syncBadge();
 		// A login that completes after the launch pass already ran (which is a
 		// no-op while logged out) still gets its catch-up pass here.
-		if (!wasLoggedIn && loggedIn) void refreshDeadlineNotifications();
+		if (shouldCatchUpAfterLogin(wasLoggedIn, loggedIn)) void refreshDeadlineNotifications();
 	});
 
 	// Native page-transition slide, gated on browser support (PLAN_09_PHASE_REFINEMENTS.md

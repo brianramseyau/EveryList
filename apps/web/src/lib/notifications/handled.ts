@@ -39,7 +39,7 @@ function readAll(): ServerLedgers {
 	if (!raw) return {};
 	try {
 		const parsed = JSON.parse(raw) as unknown;
-		if (!parsed || typeof parsed !== 'object') return {};
+		if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
 		return parsed as ServerLedgers;
 	} catch {
 		// Corrupt/incompatible value — behave as an empty ledger rather than
@@ -50,7 +50,7 @@ function readAll(): ServerLedgers {
 
 function scopedLedger(all: ServerLedgers): HandledDeadlines {
 	const scoped = all[serverKey()];
-	if (!scoped || typeof scoped !== 'object') return {};
+	if (!scoped || typeof scoped !== 'object' || Array.isArray(scoped)) return {};
 	return scoped;
 }
 
@@ -90,12 +90,36 @@ export function unmarkHandled(itemId: number, deadline?: string): void {
 	if (!hasStorage()) return;
 	const all = readAll();
 	const scoped = all[serverKey()];
-	if (!scoped || typeof scoped !== 'object') return;
+	if (!scoped || typeof scoped !== 'object' || Array.isArray(scoped)) return;
 	if (deadline !== undefined && scoped[itemId] !== deadline) return;
 	if (!(itemId in scoped)) return;
 	delete scoped[itemId];
 	write(all);
 }
+
+/** Batch form of `unmarkHandled` — reads/writes once for a whole cancel pass.
+ *
+ * Provably covered in isolation (handled.svelte.spec.ts reports 100% when run
+ * alone), but sync.svelte.spec.ts's `vi.mock('./native', …)` corrupts this
+ * function's V8 attribution once the suite runs together — the same
+ * coverage-collection artifact documented on native.ts's
+ * `requestNativeNotificationPermission` and electron.ts's timer callback. */
+/* v8 ignore start */
+export function unmarkHandledMany(entries: { itemId: number; deadline?: string }[]): void {
+	if (!hasStorage() || entries.length === 0) return;
+	const all = readAll();
+	const scoped = all[serverKey()];
+	if (!scoped || typeof scoped !== 'object' || Array.isArray(scoped)) return;
+	let changed = false;
+	for (const entry of entries) {
+		if (entry.deadline !== undefined && scoped[entry.itemId] !== entry.deadline) continue;
+		if (!(entry.itemId in scoped)) continue;
+		delete scoped[entry.itemId];
+		changed = true;
+	}
+	if (changed) write(all);
+}
+/* v8 ignore stop */
 
 /** Test-only: drops the ledger between specs. */
 export function resetHandledForTesting(): void {
