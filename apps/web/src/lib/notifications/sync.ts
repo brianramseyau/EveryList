@@ -5,8 +5,10 @@ import { apiPost } from '$lib/api/client';
 import { fetchLists } from '$lib/api/lists';
 import { fetchItems } from '$lib/api/items';
 import { isDesktop } from '$lib/platform/desktop';
+import { serverIdentity } from './handled';
 import {
 	cancelAllNativeDeadlineNotifications,
+	cancelCatchUpNativeDeadlineNotifications,
 	notifyOverdueNativeDeadlineNotifications,
 	requestNativeNotificationPermission,
 	syncNativeDeadlineNotifications
@@ -97,11 +99,16 @@ export async function catchUpDeadlineNotifications(
 ): Promise<number> {
 	const platform = notificationPlatform();
 	const { manual = false, now = new Date() } = options;
+	// Bind this pass to the server it started against. Settings can change the
+	// server with client-side navigation, so a fetch or schedule that resumes
+	// after a switch must not record A's items under B's ledger namespace.
+	const server = serverIdentity();
 
 	if (platform === 'native') {
 		const { lists, itemsByListId } = await loadDeadlineItems();
-		// Notifications can be disabled while the fetch above is in flight — check
+		// Preferences/server can change while the fetch above is in flight — check
 		// again at the delivery boundary so we don't schedule after cancellation.
+		if (serverIdentity() !== server) return 0;
 		if (!getDeadlineNotificationsPreference()) return 0;
 		if (!manual && !getOverdueCatchUpPreference()) return 0;
 		const count = await notifyOverdueNativeDeadlineNotifications(
@@ -110,12 +117,18 @@ export async function catchUpDeadlineNotifications(
 			now,
 			manual ? { force: true } : { maxAgeDays: DEADLINE_CATCH_UP_MAX_AGE_DAYS }
 		);
-		// Notifications can also be disabled while `registerActionTypes`/`schedule`
-		// are in flight; a post-dispatch check plus a fresh cancel closes that
-		// window (the disable path's own cancel may have run before these alarms
-		// were registered).
+		// The same changes can land while `registerActionTypes`/`schedule` are in
+		// flight. Cancel the just-added batch if so.
+		if (serverIdentity() !== server) {
+			await cancelCatchUpNativeDeadlineNotifications();
+			return 0;
+		}
 		if (!getDeadlineNotificationsPreference()) {
 			await cancelAllNativeDeadlineNotifications();
+			return 0;
+		}
+		if (!manual && !getOverdueCatchUpPreference()) {
+			await cancelCatchUpNativeDeadlineNotifications();
 			return 0;
 		}
 		return count;
@@ -123,6 +136,7 @@ export async function catchUpDeadlineNotifications(
 
 	if (platform === 'electron') {
 		const { lists, itemsByListId } = await loadDeadlineItems();
+		if (serverIdentity() !== server) return 0;
 		if (!getDeadlineNotificationsPreference()) return 0;
 		if (!manual && !getOverdueCatchUpPreference()) return 0;
 		return notifyOverdueElectronDeadlineNotifications(

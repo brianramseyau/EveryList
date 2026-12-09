@@ -69,27 +69,30 @@ export function isNotificationDue(deadline: string, now: DateTime): boolean {
 }
 
 /**
- * Serialises the two send paths (the periodic scheduler and the user-triggered
- * catch-up) against each other. Both read the send log, push, then record, so
- * two overlapping runs could otherwise push the same item to the same
- * subscription before either recorded it — the unique insert would only fail
- * *after* the duplicate push had gone out. A single in-process queue is enough:
- * this app runs one process and SQLite is the only store. A failed task still
- * releases the queue, so a transient failure doesn't wedge later sends.
+ * Serialises each item+subscription send across the two paths (the periodic
+ * scheduler and the user-triggered catch-up). Both read the send log, push,
+ * then record; without a lock they could both see no record and push the same
+ * item to the same device before either recorded it. A per-key promise chain
+ * keeps that check/send/record sequence atomic for the one pair that can
+ * collide, without holding unrelated recipients behind a whole catch-up batch.
+ * A failed task still releases its key, so a transient failure doesn't wedge
+ * later sends.
  */
-let sendQueue: Promise<void> = Promise.resolve()
+const sendLocks = new Map<string, Promise<void>>()
 
-async function serialiseSend<T>(task: () => Promise<T>): Promise<T> {
-  const previous = sendQueue
+async function withSendLock<T>(key: string, task: () => Promise<T>): Promise<T> {
+  const previous = sendLocks.get(key)
   let release!: () => void
-  sendQueue = new Promise<void>((resolve) => {
+  const current = new Promise<void>((resolve) => {
     release = resolve
   })
+  sendLocks.set(key, current)
   await previous
   try {
     return await task()
   } finally {
     release()
+    if (sendLocks.get(key) === current) sendLocks.delete(key)
   }
 }
 
@@ -121,11 +124,11 @@ async function recordSend(
     })
   }
 
+  // Only a deadline change invalidates the record; a check-off during the push
+  // must not erase delivery evidence (unchecking later would re-notify).
   const stillMatches = await Item.query()
     .where('id', itemId)
     .where('deadline', sentDeadline)
-    .where('checked', false)
-    .whereNull('deletedAt')
     .first()
   if (!stillMatches) {
     await DeadlineNotificationSend.query()
@@ -142,11 +145,7 @@ async function recordSend(
  * devices that hasn't already been notified for that item (see
  * `deadline_notification_sends`).
  */
-export function sendDueDeadlineNotifications(now: DateTime = DateTime.now()): Promise<void> {
-  return serialiseSend(() => runDueDeadlineNotifications(now))
-}
-
-async function runDueDeadlineNotifications(now: DateTime): Promise<void> {
+export async function sendDueDeadlineNotifications(now: DateTime = DateTime.now()): Promise<void> {
   const nowIso = nowLocalMinuteIso(now)
 
   const candidates = await Item.query()
@@ -166,26 +165,24 @@ async function runDueDeadlineNotifications(now: DateTime): Promise<void> {
     const subscriptions = await PushSubscription.query().whereIn('userId', userIds)
     if (subscriptions.length === 0) continue
 
-    const alreadySent = await DeadlineNotificationSend.query()
-      .where('itemId', item.id)
-      .whereIn(
-        'pushSubscriptionId',
-        subscriptions.map((subscription) => subscription.id)
-      )
-    const alreadySentIds = new Set(alreadySent.map((send) => send.pushSubscriptionId))
-
     for (const subscription of subscriptions) {
-      if (alreadySentIds.has(subscription.id)) continue
-
       try {
-        await sendPush(subscription, {
-          title: item.name,
-          body: notificationBody(item.notes),
-          itemId: item.id,
-          listId: item.listId,
-          deadline: item.deadline!,
+        await withSendLock(`${item.id}:${subscription.id}`, async () => {
+          const already = await DeadlineNotificationSend.query()
+            .where('itemId', item.id)
+            .where('pushSubscriptionId', subscription.id)
+            .first()
+          if (already) return
+
+          await sendPush(subscription, {
+            title: item.name,
+            body: notificationBody(item.notes),
+            itemId: item.id,
+            listId: item.listId,
+            deadline: item.deadline!,
+          })
+          await recordSend(item.id, item.deadline!, subscription.id, now, false)
         })
-        await recordSend(item.id, item.deadline!, subscription.id, now, false)
       } catch (error) {
         logger.error(
           { err: error, itemId: item.id, subscriptionId: subscription.id },
@@ -217,7 +214,13 @@ export function isWithinCatchUpWindow(
 ): boolean {
   const floor = now.minus({ days: maxAgeDays })
   if (hasTime(deadline)) return deadline >= nowLocalMinuteIso(floor)
-  return deadline >= todayLocalIso(floor)
+  // Compare the real trigger instant (9am on the deadline day), not the date
+  // string — otherwise a date-only deadline the previous week can be included
+  // even though its trigger is already older than the cutoff.
+  const trigger = DateTime.fromISO(`${deadline}T${pad(DEFAULT_NOTIFICATION_HOUR)}:00`, {
+    zone: now.zone,
+  })
+  return trigger >= floor
 }
 
 export interface CatchUpOptions {
@@ -239,17 +242,9 @@ export interface CatchUpOptions {
  * send row rather than adding a second one (the unique index is per
  * item+subscription). Returns how many pushes were sent.
  */
-export function sendOverdueNotificationsForUser(
+export async function sendOverdueNotificationsForUser(
   userId: number,
   now: DateTime = DateTime.now(),
-  options: CatchUpOptions = {}
-): Promise<number> {
-  return serialiseSend(() => runOverdueNotificationsForUser(userId, now, options))
-}
-
-async function runOverdueNotificationsForUser(
-  userId: number,
-  now: DateTime,
   options: CatchUpOptions = {}
 ): Promise<number> {
   const { subscriptionId, force = false } = options
@@ -290,28 +285,28 @@ async function runOverdueNotificationsForUser(
 
   let sent = 0
   for (const item of items) {
-    const subscriptionIds = subscriptions.map((subscription) => subscription.id)
-    const alreadySentIds = new Set<number>()
-    if (!force) {
-      const alreadySent = await DeadlineNotificationSend.query()
-        .where('itemId', item.id)
-        .whereIn('pushSubscriptionId', subscriptionIds)
-      for (const send of alreadySent) alreadySentIds.add(send.pushSubscriptionId)
-    }
-
     for (const subscription of subscriptions) {
-      if (alreadySentIds.has(subscription.id)) continue
-
       try {
-        await sendPush(subscription, {
-          title: item.name,
-          body: notificationBody(item.notes),
-          itemId: item.id,
-          listId: item.listId,
-          deadline: item.deadline!,
+        const didSend = await withSendLock(`${item.id}:${subscription.id}`, async () => {
+          if (!force) {
+            const already = await DeadlineNotificationSend.query()
+              .where('itemId', item.id)
+              .where('pushSubscriptionId', subscription.id)
+              .first()
+            if (already) return false
+          }
+
+          await sendPush(subscription, {
+            title: item.name,
+            body: notificationBody(item.notes),
+            itemId: item.id,
+            listId: item.listId,
+            deadline: item.deadline!,
+          })
+          await recordSend(item.id, item.deadline!, subscription.id, now, force)
+          return true
         })
-        await recordSend(item.id, item.deadline!, subscription.id, now, force)
-        sent += 1
+        if (didSend) sent += 1
       } catch (error) {
         logger.error(
           { err: error, itemId: item.id, subscriptionId: subscription.id },

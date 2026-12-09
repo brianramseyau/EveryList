@@ -9,6 +9,7 @@ vi.mock('./native', () => ({
 	requestNativeNotificationPermission: vi.fn(),
 	syncNativeDeadlineNotifications: vi.fn(),
 	notifyOverdueNativeDeadlineNotifications: vi.fn(),
+	cancelCatchUpNativeDeadlineNotifications: vi.fn(),
 	cancelAllNativeDeadlineNotifications: vi.fn()
 }));
 vi.mock('./electron', () => ({
@@ -55,6 +56,7 @@ function reset() {
 	vi.mocked(apiPost).mockResolvedValue({ sent: 0 });
 	window.localStorage.removeItem('everylist:deadline-notifications-enabled');
 	window.localStorage.removeItem('everylist:deadline-overdue-catchup');
+	window.localStorage.removeItem('everylist:serverUrl');
 	Reflect.deleteProperty(window, 'everylistDesktop');
 }
 
@@ -403,6 +405,56 @@ describe('catchUpDeadlineNotifications', () => {
 
 		expect(await catchUpDeadlineNotifications()).toBe(0);
 		expect(apiPost).not.toHaveBeenCalled();
+	});
+
+	it('aborts native delivery when the server changes while loading', async () => {
+		vi.mocked(Capacitor.isNativePlatform).mockReturnValue(true);
+		vi.mocked(fetchLists).mockImplementation(async () => {
+			window.localStorage.setItem('everylist:serverUrl', 'https://b.example.com');
+			return [{ id: 1, useDeadline: true }] as never;
+		});
+		vi.mocked(fetchItems).mockResolvedValue([]);
+		window.localStorage.setItem('everylist:serverUrl', 'https://a.example.com');
+
+		expect(await catchUpDeadlineNotifications()).toBe(0);
+		expect(native.notifyOverdueNativeDeadlineNotifications).not.toHaveBeenCalled();
+	});
+
+	it('aborts electron delivery when the server changes while loading', async () => {
+		vi.mocked(isDesktop).mockReturnValue(true);
+		vi.mocked(fetchLists).mockImplementation(async () => {
+			window.localStorage.setItem('everylist:serverUrl', 'https://b.example.com');
+			return [] as never;
+		});
+		window.localStorage.setItem('everylist:serverUrl', 'https://a.example.com');
+
+		expect(await catchUpDeadlineNotifications()).toBe(0);
+		expect(electron.notifyOverdueElectronDeadlineNotifications).not.toHaveBeenCalled();
+	});
+
+	it('cancels native catch-up reminders if the server changes during scheduling', async () => {
+		vi.mocked(Capacitor.isNativePlatform).mockReturnValue(true);
+		vi.mocked(fetchLists).mockResolvedValue([]);
+		vi.mocked(native.notifyOverdueNativeDeadlineNotifications).mockImplementation(async () => {
+			window.localStorage.setItem('everylist:serverUrl', 'https://b.example.com');
+			return 1;
+		});
+		window.localStorage.setItem('everylist:serverUrl', 'https://a.example.com');
+
+		expect(await catchUpDeadlineNotifications()).toBe(0);
+		expect(native.cancelCatchUpNativeDeadlineNotifications).toHaveBeenCalled();
+	});
+
+	it('cancels native catch-up reminders if the catch-up setting is turned off during scheduling', async () => {
+		vi.mocked(Capacitor.isNativePlatform).mockReturnValue(true);
+		vi.mocked(fetchLists).mockResolvedValue([]);
+		vi.mocked(native.notifyOverdueNativeDeadlineNotifications).mockImplementation(async () => {
+			window.localStorage.setItem('everylist:deadline-overdue-catchup', 'off');
+			return 1;
+		});
+
+		expect(await catchUpDeadlineNotifications()).toBe(0);
+		expect(native.cancelCatchUpNativeDeadlineNotifications).toHaveBeenCalled();
 	});
 
 	it('cancels native reminders if notifications are turned off during scheduling', async () => {

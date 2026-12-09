@@ -225,6 +225,19 @@ export async function cancelAllNativeDeadlineNotifications(): Promise<void> {
 	unmarkCancelled(ours);
 }
 
+/** Cancels only pending catch-up reminders (identified by their `catchUp` tag) —
+ * used when the server or the catch-up setting changes while such a batch is
+ * being scheduled. Ordinary future reminders are left alone. */
+export async function cancelCatchUpNativeDeadlineNotifications(): Promise<void> {
+	const pending = await LocalNotifications.getAll({ state: 'SCHEDULED' });
+	const ours = pending.notifications.filter(
+		(notification) => isOwnNotification(notification) && isCatchUpNotification(notification)
+	);
+	if (ours.length === 0) return;
+	await LocalNotifications.cancel({ notifications: ours.map(({ id }) => ({ id })) });
+	unmarkCancelled(ours);
+}
+
 /** Declares the "Complete"/"Reschedule" buttons a deadline notification's expanded actions area
  * offers (iOS's `UNNotificationCategory`, Android's `NotificationCompat.Action`) — must run on
  * every app launch, not just once, since iOS discards the registration between sessions. Safe to

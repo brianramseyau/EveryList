@@ -127,6 +127,7 @@
 			await loginWithHomeAssistantIdentity();
 			refreshAuth();
 			syncBadge();
+			void refreshDeadlineNotifications();
 			// ingressBase() + resolve('/lists') is always this app's own resolved path with the
 			// Ingress prefix prepended — safe, but not statically verifiable by the lint rule, same
 			// technique login/+page.svelte's own HA sign-in uses.
@@ -305,8 +306,12 @@
 		};
 	});
 	afterNavigate(() => {
+		const wasLoggedIn = loggedIn;
 		refreshAuth();
 		syncBadge();
+		// A login that completes after the launch pass already ran (which is a
+		// no-op while logged out) still gets its catch-up pass here.
+		if (!wasLoggedIn && loggedIn) void refreshDeadlineNotifications();
 	});
 
 	// Native page-transition slide, gated on browser support (PLAN_09_PHASE_REFINEMENTS.md

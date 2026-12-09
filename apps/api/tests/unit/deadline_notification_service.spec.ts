@@ -104,9 +104,11 @@ test.group('isWithinCatchUpWindow', () => {
     assert.isFalse(isWithinCatchUpWindow('2026-09-03T11:59', now, 7))
   })
 
-  test('date-only deadline: inclusive of the floor day, excluded before it', ({ assert }) => {
+  test('date-only deadline: compares the 9am trigger against the cutoff', ({ assert }) => {
     const now = DateTime.fromISO('2026-09-10T12:00:00')
-    assert.isTrue(isWithinCatchUpWindow('2026-09-03', now, 7))
+    // 3 Sep's 09:00 trigger is already older than the 3 Sep 12:00 cutoff.
+    assert.isFalse(isWithinCatchUpWindow('2026-09-03', now, 7))
+    assert.isTrue(isWithinCatchUpWindow('2026-09-04', now, 7))
     assert.isFalse(isWithinCatchUpWindow('2026-09-02', now, 7))
   })
 })

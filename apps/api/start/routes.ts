@@ -17,6 +17,7 @@ import {
   listsThrottle,
   mcpThrottle,
   passwordChangeThrottle,
+  catchUpThrottle,
 } from '#start/limiter'
 import { readFile } from 'node:fs/promises'
 import { isValidIngressPath, rewriteHtmlForIngress } from '#services/ingress_service'
@@ -343,7 +344,10 @@ router
         router
           .delete('subscriptions/:id', [controllers.PushSubscriptions, 'destroy'])
           .use(middleware.auth())
-        router.post('catch-up', [controllers.PushSubscriptions, 'catchUp']).use(middleware.auth())
+        router
+          .post('catch-up', [controllers.PushSubscriptions, 'catchUp'])
+          .use(middleware.auth())
+          .use(catchUpThrottle)
       })
       .prefix('push')
       .as('push')

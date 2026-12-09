@@ -35,6 +35,7 @@ const {
 	syncNativeDeadlineNotifications,
 	notifyOverdueNativeDeadlineNotifications,
 	cancelAllNativeDeadlineNotifications,
+	cancelCatchUpNativeDeadlineNotifications,
 	cancelDeadlineNotification,
 	registerNativeDeadlineActionTypes,
 	listenForNativeDeadlineActions
@@ -542,6 +543,37 @@ describe('cancelDeadlineNotification', () => {
 		await cancelDeadlineNotification(5);
 
 		expect(getHandledDeadlines()).toEqual({});
+	});
+});
+
+describe('cancelCatchUpNativeDeadlineNotifications', () => {
+	it('cancels only catch-up reminders and unmarks them', async () => {
+		vi.mocked(LocalNotifications.getAll).mockResolvedValue({
+			notifications: [
+				{
+					id: 1,
+					extra: { source: 'deadline', catchUp: true, itemId: 1, deadline: 'd' }
+				} as never,
+				{ id: 2, extra: { source: 'deadline', itemId: 2, deadline: 'd2' } } as never
+			]
+		});
+		markHandled(1, 'd');
+		markHandled(2, 'd2');
+
+		await cancelCatchUpNativeDeadlineNotifications();
+
+		expect(LocalNotifications.cancel).toHaveBeenCalledWith({ notifications: [{ id: 1 }] });
+		expect(getHandledDeadlines()).toEqual({ 2: 'd2' });
+	});
+
+	it('does nothing when no catch-up reminders are pending', async () => {
+		vi.mocked(LocalNotifications.getAll).mockResolvedValue({
+			notifications: [{ id: 2, extra: { source: 'deadline' } } as never]
+		});
+
+		await cancelCatchUpNativeDeadlineNotifications();
+
+		expect(LocalNotifications.cancel).not.toHaveBeenCalled();
 	});
 });
 
