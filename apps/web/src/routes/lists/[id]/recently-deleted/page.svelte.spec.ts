@@ -143,6 +143,34 @@ describe('Recently Deleted +page.svelte', () => {
 		await expect.element(page.getByText('Nothing recently deleted.')).toBeInTheDocument();
 	});
 
+	it('filters recently deleted items by name as you type, case-insensitively', async () => {
+		vi.mocked(fetchRecentItems).mockResolvedValue([
+			makeItem({ id: 300, name: 'Eggs' }),
+			makeItem({ id: 301, name: 'Milk' }),
+			makeItem({ id: 302, name: 'Eggplant' })
+		]);
+
+		render(RecentlyDeletedPage);
+		await expect.element(page.getByText('Milk')).toBeInTheDocument();
+
+		await page.getByPlaceholder('Search deleted items…').fill('EGG');
+
+		await expect.element(page.getByText('Eggs')).toBeInTheDocument();
+		await expect.element(page.getByText('Eggplant')).toBeInTheDocument();
+		await expect.element(page.getByText('Milk')).not.toBeInTheDocument();
+	});
+
+	it('shows a no-match message when the search matches nothing', async () => {
+		vi.mocked(fetchRecentItems).mockResolvedValue([makeItem({ id: 300, name: 'Eggs' })]);
+
+		render(RecentlyDeletedPage);
+		await expect.element(page.getByText('Eggs')).toBeInTheDocument();
+
+		await page.getByPlaceholder('Search deleted items…').fill('zzz');
+
+		await expect.element(page.getByText('No items match "zzz".')).toBeInTheDocument();
+	});
+
 	it('reloads the list when restoring an item fails without an ApiError', async () => {
 		// restoreRecentItem's catch, like the list-detail page's remove/toggle
 		// handlers, sets `error` and then reloads — the reload's `loading =
