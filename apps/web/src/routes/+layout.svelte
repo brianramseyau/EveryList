@@ -33,8 +33,11 @@
 	import { initInstallPrompt } from '$lib/pwa/install-prompt';
 	import { clearBadge, refreshBadgeCount } from '$lib/pwa/badge';
 	import {
+		catchUpDeadlineNotifications,
 		getDeadlineNotificationsPreference,
-		resyncDeadlineNotifications
+		shouldCatchUpAfterLogin,
+		resyncDeadlineNotifications,
+		shouldAutoCatchUpDeadlineNotifications
 	} from '$lib/notifications/sync';
 	import {
 		listenForNativeDeadlineActions,
@@ -69,6 +72,18 @@
 	 * PLAN_26_PHASE_DEADLINE_NOTIFICATIONS.md. */
 	function syncDeadlineNotifications() {
 		if (loggedIn && getDeadlineNotificationsPreference()) void resyncDeadlineNotifications();
+	}
+
+	/** Launch/resume variant: resync first, then catch up on overdue items.
+	 * Awaiting the resync matters on native — its cancel pass must finish before
+	 * catch-up schedules its now+1s reminders, or a concurrent resync could
+	 * cancel the fresh reminder before it fires (PLAN_38). Both passes swallow
+	 * their own failures so a launch never surfaces an unhandled rejection. */
+	async function refreshDeadlineNotifications() {
+		if (!loggedIn || !getDeadlineNotificationsPreference()) return;
+		await resyncDeadlineNotifications().catch(() => {});
+		if (!shouldAutoCatchUpDeadlineNotifications(loggedIn)) return;
+		await catchUpDeadlineNotifications().catch(() => {});
 	}
 
 	// Matches the server scheduler's own minute-ish granularity closely enough that a change
@@ -113,6 +128,7 @@
 			await loginWithHomeAssistantIdentity();
 			refreshAuth();
 			syncBadge();
+			void refreshDeadlineNotifications();
 			// ingressBase() + resolve('/lists') is always this app's own resolved path with the
 			// Ingress prefix prepended — safe, but not statically verifiable by the lint rule, same
 			// technique login/+page.svelte's own HA sign-in uses.
@@ -154,7 +170,7 @@
 		disablePinchZoom();
 		refreshAuth();
 		syncBadge();
-		syncDeadlineNotifications();
+		void refreshDeadlineNotifications();
 		// Native deep links (PLAN_18_PHASE_ANDROID_HOME_SCREEN_WIDGET.md): the Android widget's "open item" tap hands us
 		// `everylist://lists/<id>/items/<itemId>`, which the native shell funnels back into the
 		// WebView as this event. Route it to the item editor. Gated to the native build — the
@@ -197,7 +213,7 @@
 					void goto(`${itemPath}?reschedule=1`);
 				}
 			);
-			resumeHandle = App.addListener('resume', () => syncDeadlineNotifications());
+			resumeHandle = App.addListener('resume', () => void refreshDeadlineNotifications());
 			deepLinkHandle = App.addListener('appUrlOpen', ({ url }) => {
 				if (!loggedIn) return;
 				// `everylist://lists/<id>/items/<itemId>` — the Android widget's "open item" tap.
@@ -291,8 +307,12 @@
 		};
 	});
 	afterNavigate(() => {
+		const wasLoggedIn = loggedIn;
 		refreshAuth();
 		syncBadge();
+		// A login that completes after the launch pass already ran (which is a
+		// no-op while logged out) still gets its catch-up pass here.
+		if (shouldCatchUpAfterLogin(wasLoggedIn, loggedIn)) void refreshDeadlineNotifications();
 	});
 
 	// Native page-transition slide, gated on browser support (PLAN_09_PHASE_REFINEMENTS.md

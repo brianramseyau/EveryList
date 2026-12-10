@@ -8,6 +8,7 @@ vi.mock('@capacitor/local-notifications', () => ({
 		checkExactNotificationSetting: vi.fn(),
 		changeExactNotificationSetting: vi.fn(),
 		getPending: vi.fn(),
+		getAll: vi.fn(),
 		schedule: vi.fn(),
 		cancel: vi.fn(),
 		removeDeliveredNotificationsById: vi.fn(),
@@ -32,11 +33,14 @@ const { updateItem } = await import('$lib/api/items');
 const {
 	requestNativeNotificationPermission,
 	syncNativeDeadlineNotifications,
+	notifyOverdueNativeDeadlineNotifications,
 	cancelAllNativeDeadlineNotifications,
+	cancelCatchUpNativeDeadlineNotifications,
 	cancelDeadlineNotification,
 	registerNativeDeadlineActionTypes,
 	listenForNativeDeadlineActions
 } = await import('./native');
+const { getHandledDeadlines, markHandled, resetHandledForTesting } = await import('./handled');
 
 function makeList(overrides: Partial<ListDto> = {}): ListDto {
 	return {
@@ -75,6 +79,7 @@ function makeItem(overrides: Partial<ItemDto> = {}): ItemDto {
 
 afterEach(() => {
 	vi.clearAllMocks();
+	resetHandledForTesting();
 });
 
 describe('requestNativeNotificationPermission', () => {
@@ -152,7 +157,7 @@ describe('syncNativeDeadlineNotifications', () => {
 	});
 
 	it('schedules due items and cancels pending ones no longer due', async () => {
-		vi.mocked(LocalNotifications.getPending).mockResolvedValue({
+		vi.mocked(LocalNotifications.getAll).mockResolvedValue({
 			notifications: [
 				{ id: 1, title: '', body: '', extra: { source: 'deadline' } } as never,
 				{ id: 99, title: '', body: '', extra: { source: 'deadline' } } as never
@@ -180,7 +185,7 @@ describe('syncNativeDeadlineNotifications', () => {
 
 	it('re-registers action types before scheduling, so a launch-time race with the once-per-launch registerActionTypes call in +layout.svelte can never drop the whole batch', async () => {
 		const callOrder: string[] = [];
-		vi.mocked(LocalNotifications.getPending).mockResolvedValue({ notifications: [] });
+		vi.mocked(LocalNotifications.getAll).mockResolvedValue({ notifications: [] });
 		vi.mocked(LocalNotifications.registerActionTypes).mockImplementation(async () => {
 			callOrder.push('registerActionTypes');
 		});
@@ -197,7 +202,7 @@ describe('syncNativeDeadlineNotifications', () => {
 	});
 
 	it('never cancels a pending notification scheduled by some other feature', async () => {
-		vi.mocked(LocalNotifications.getPending).mockResolvedValue({
+		vi.mocked(LocalNotifications.getAll).mockResolvedValue({
 			notifications: [{ id: 99, title: '', body: '', extra: { source: 'something-else' } } as never]
 		});
 
@@ -206,8 +211,104 @@ describe('syncNativeDeadlineNotifications', () => {
 		expect(LocalNotifications.cancel).not.toHaveBeenCalled();
 	});
 
+	it('does not cancel a still-valid pending catch-up reminder (its one-second window can overlap a resync)', async () => {
+		vi.mocked(LocalNotifications.getAll).mockResolvedValue({
+			notifications: [
+				{
+					id: 1,
+					title: '',
+					body: '',
+					extra: { source: 'deadline', catchUp: true, itemId: 1, deadline: '2026-09-05T11:00' }
+				} as never
+			]
+		});
+		const item = makeItem({ id: 1, deadline: '2026-09-05T11:00' });
+
+		await syncNativeDeadlineNotifications([makeList()], new Map([[1, [item]]]), now);
+
+		expect(LocalNotifications.cancel).not.toHaveBeenCalled();
+	});
+
+	it('cancels a pending catch-up reminder whose item was checked off, and unmarks it', async () => {
+		vi.mocked(LocalNotifications.getAll).mockResolvedValue({
+			notifications: [
+				{
+					id: 1,
+					title: '',
+					body: '',
+					extra: { source: 'deadline', catchUp: true, itemId: 1, deadline: '2026-09-05T11:00' }
+				} as never
+			]
+		});
+		markHandled(1, '2026-09-05T11:00');
+		const item = makeItem({ id: 1, deadline: '2026-09-05T11:00', checked: true });
+
+		await syncNativeDeadlineNotifications([makeList()], new Map([[1, [item]]]), now);
+
+		expect(LocalNotifications.cancel).toHaveBeenCalledWith({ notifications: [{ id: 1 }] });
+		expect(getHandledDeadlines()).toEqual({});
+	});
+
+	it('cancels a pending catch-up reminder whose item was deleted', async () => {
+		vi.mocked(LocalNotifications.getAll).mockResolvedValue({
+			notifications: [
+				{
+					id: 99,
+					title: '',
+					body: '',
+					extra: { source: 'deadline', catchUp: true, itemId: 99, deadline: '2026-09-05T11:00' }
+				} as never
+			]
+		});
+		markHandled(99, '2026-09-05T11:00');
+
+		await syncNativeDeadlineNotifications([makeList()], new Map(), now);
+
+		expect(LocalNotifications.cancel).toHaveBeenCalledWith({ notifications: [{ id: 99 }] });
+		expect(getHandledDeadlines()).toEqual({});
+	});
+
+	it('cancels a pending catch-up reminder whose deadline changed', async () => {
+		vi.mocked(LocalNotifications.getAll).mockResolvedValue({
+			notifications: [
+				{
+					id: 1,
+					title: '',
+					body: '',
+					extra: { source: 'deadline', catchUp: true, itemId: 1, deadline: '2026-09-05T11:00' }
+				} as never
+			]
+		});
+		markHandled(1, '2026-09-05T11:00');
+		const item = makeItem({ id: 1, deadline: '2026-09-04T09:00' });
+
+		await syncNativeDeadlineNotifications([makeList()], new Map([[1, [item]]]), now);
+
+		expect(LocalNotifications.cancel).toHaveBeenCalledWith({ notifications: [{ id: 1 }] });
+		expect(getHandledDeadlines()).toEqual({});
+	});
+
+	it('unmarks a stale scheduled notification it cancels, so it can be caught up later', async () => {
+		vi.mocked(LocalNotifications.getAll).mockResolvedValue({
+			notifications: [
+				{
+					id: 99,
+					title: '',
+					body: '',
+					extra: { source: 'deadline', itemId: 99, deadline: '2026-09-01T09:00' }
+				} as never
+			]
+		});
+		markHandled(99, '2026-09-01T09:00');
+
+		await syncNativeDeadlineNotifications([makeList()], new Map(), now);
+
+		expect(LocalNotifications.cancel).toHaveBeenCalledWith({ notifications: [{ id: 99 }] });
+		expect(getHandledDeadlines()).toEqual({});
+	});
+
 	it('does not call schedule when nothing is due', async () => {
-		vi.mocked(LocalNotifications.getPending).mockResolvedValue({ notifications: [] });
+		vi.mocked(LocalNotifications.getAll).mockResolvedValue({ notifications: [] });
 
 		await syncNativeDeadlineNotifications([makeList()], new Map(), now);
 
@@ -215,7 +316,7 @@ describe('syncNativeDeadlineNotifications', () => {
 	});
 
 	it('does not call cancel when nothing pending is stale', async () => {
-		vi.mocked(LocalNotifications.getPending).mockResolvedValue({ notifications: [] });
+		vi.mocked(LocalNotifications.getAll).mockResolvedValue({ notifications: [] });
 		const list = makeList();
 		const item = makeItem({ id: 1 });
 
@@ -225,7 +326,7 @@ describe('syncNativeDeadlineNotifications', () => {
 	});
 
 	it('logs a warning when the plugin silently falls back to an inexact alarm', async () => {
-		vi.mocked(LocalNotifications.getPending).mockResolvedValue({ notifications: [] });
+		vi.mocked(LocalNotifications.getAll).mockResolvedValue({ notifications: [] });
 		vi.mocked(LocalNotifications.schedule).mockResolvedValue({
 			notifications: [{ id: 1 }],
 			warning: { code: 'OS-PLUG-LNOT-0013', message: 'Scheduled inexactly' }
@@ -240,11 +341,136 @@ describe('syncNativeDeadlineNotifications', () => {
 		);
 		consoleWarn.mockRestore();
 	});
+
+	it('records scheduled items in the handled ledger', async () => {
+		vi.mocked(LocalNotifications.getAll).mockResolvedValue({ notifications: [] });
+		const list = makeList();
+		const item = makeItem({ id: 1 });
+
+		await syncNativeDeadlineNotifications([list], new Map([[1, [item]]]), now);
+
+		expect(getHandledDeadlines()).toEqual({ 1: '2026-09-06T09:00' });
+	});
+});
+
+describe('notifyOverdueNativeDeadlineNotifications', () => {
+	const now = new Date(2026, 8, 5, 12, 0);
+
+	beforeEach(() => {
+		resetHandledForTesting();
+		vi.mocked(LocalNotifications.schedule).mockResolvedValue({ notifications: [] });
+		vi.mocked(LocalNotifications.getAll).mockResolvedValue({ notifications: [] });
+	});
+
+	it('schedules an overdue unhandled item immediately and records it', async () => {
+		const list = makeList();
+		const item = makeItem({ id: 1, deadline: '2026-09-05T11:00' });
+
+		const count = await notifyOverdueNativeDeadlineNotifications(
+			[list],
+			new Map([[1, [item]]]),
+			now,
+			{ maxAgeDays: 7 }
+		);
+
+		expect(count).toBe(1);
+		expect(LocalNotifications.schedule).toHaveBeenCalledWith({
+			notifications: [
+				{
+					id: 1,
+					title: 'Return library book',
+					body: '',
+					schedule: { at: new Date(now.getTime() + 1000) },
+					actionTypeId: 'deadline',
+					extra: {
+						listId: 1,
+						itemId: 1,
+						source: 'deadline',
+						deadline: '2026-09-05T11:00',
+						catchUp: true
+					}
+				}
+			]
+		});
+		expect(getHandledDeadlines()).toEqual({ 1: '2026-09-05T11:00' });
+	});
+
+	it('skips an item already handled for the same deadline', async () => {
+		markHandled(1, '2026-09-05T11:00');
+		const item = makeItem({ id: 1, deadline: '2026-09-05T11:00' });
+
+		const count = await notifyOverdueNativeDeadlineNotifications(
+			[makeList()],
+			new Map([[1, [item]]]),
+			now,
+			{ maxAgeDays: 7 }
+		);
+
+		expect(count).toBe(0);
+		expect(LocalNotifications.schedule).not.toHaveBeenCalled();
+	});
+
+	it('re-notifies a handled item when forced', async () => {
+		markHandled(1, '2026-09-05T11:00');
+		const item = makeItem({ id: 1, deadline: '2026-09-05T11:00' });
+
+		const count = await notifyOverdueNativeDeadlineNotifications(
+			[makeList()],
+			new Map([[1, [item]]]),
+			now,
+			{ force: true }
+		);
+
+		expect(count).toBe(1);
+	});
+
+	it('cancels a reminder for an item checked off while scheduling was waiting', async () => {
+		const item = makeItem({ id: 1, deadline: '2026-09-05T11:00' });
+		vi.mocked(LocalNotifications.registerActionTypes).mockImplementationOnce(async () => {
+			await cancelDeadlineNotification(1);
+		});
+
+		const count = await notifyOverdueNativeDeadlineNotifications(
+			[makeList()],
+			new Map([[1, [item]]]),
+			now,
+			{ maxAgeDays: 7 }
+		);
+
+		expect(count).toBe(0);
+		expect(LocalNotifications.cancel).toHaveBeenCalledWith({ notifications: [{ id: 1 }] });
+		expect(getHandledDeadlines()).toEqual({});
+	});
+
+	it('skips items older than the max age window', async () => {
+		const item = makeItem({ id: 1, deadline: '2026-08-20T11:00' });
+
+		const count = await notifyOverdueNativeDeadlineNotifications(
+			[makeList()],
+			new Map([[1, [item]]]),
+			now,
+			{ maxAgeDays: 7 }
+		);
+
+		expect(count).toBe(0);
+	});
+
+	it('defaults to no age window when no options are given', async () => {
+		const item = makeItem({ id: 1, deadline: '2026-08-20T11:00' });
+
+		const count = await notifyOverdueNativeDeadlineNotifications(
+			[makeList()],
+			new Map([[1, [item]]]),
+			now
+		);
+
+		expect(count).toBe(1);
+	});
 });
 
 describe('cancelAllNativeDeadlineNotifications', () => {
 	it('cancels every pending deadline notification', async () => {
-		vi.mocked(LocalNotifications.getPending).mockResolvedValue({
+		vi.mocked(LocalNotifications.getAll).mockResolvedValue({
 			notifications: [
 				{ id: 1, extra: { source: 'deadline' } } as never,
 				{ id: 2, extra: { source: 'deadline' } } as never
@@ -258,8 +484,24 @@ describe('cancelAllNativeDeadlineNotifications', () => {
 		});
 	});
 
+	it('unmarks the ledger entries for alarms it cancels before delivery', async () => {
+		vi.mocked(LocalNotifications.getAll).mockResolvedValue({
+			notifications: [
+				{
+					id: 1,
+					extra: { source: 'deadline', itemId: 1, deadline: '2026-09-05T11:00' }
+				} as never
+			]
+		});
+		markHandled(1, '2026-09-05T11:00');
+
+		await cancelAllNativeDeadlineNotifications();
+
+		expect(getHandledDeadlines()).toEqual({});
+	});
+
 	it('does nothing when nothing is pending', async () => {
-		vi.mocked(LocalNotifications.getPending).mockResolvedValue({ notifications: [] });
+		vi.mocked(LocalNotifications.getAll).mockResolvedValue({ notifications: [] });
 
 		await cancelAllNativeDeadlineNotifications();
 
@@ -267,7 +509,7 @@ describe('cancelAllNativeDeadlineNotifications', () => {
 	});
 
 	it("leaves another feature's pending notifications untouched", async () => {
-		vi.mocked(LocalNotifications.getPending).mockResolvedValue({
+		vi.mocked(LocalNotifications.getAll).mockResolvedValue({
 			notifications: [{ id: 1, extra: { source: 'something-else' } } as never]
 		});
 
@@ -278,6 +520,10 @@ describe('cancelAllNativeDeadlineNotifications', () => {
 });
 
 describe('cancelDeadlineNotification', () => {
+	beforeEach(() => {
+		vi.mocked(LocalNotifications.getAll).mockResolvedValue({ notifications: [] });
+	});
+
 	afterEach(() => {
 		capacitorMock.getPlatform.mockReturnValue('android');
 	});
@@ -311,6 +557,70 @@ describe('cancelDeadlineNotification', () => {
 		expect(LocalNotifications.cancel).toHaveBeenCalledWith({ notifications: [{ id: 5 }] });
 		expect(LocalNotifications.removeDeliveredNotificationsById).not.toHaveBeenCalled();
 		expect(capacitorMock.registerPlugin).not.toHaveBeenCalled();
+	});
+
+	it('unmarks a cancelled alarm that had not been delivered', async () => {
+		capacitorMock.getPlatform.mockReturnValue('web');
+		vi.mocked(LocalNotifications.getAll).mockResolvedValueOnce({
+			notifications: [{ id: 5 }] as never
+		});
+		markHandled(5, '2026-09-05T11:00');
+
+		await cancelDeadlineNotification(5);
+
+		expect(getHandledDeadlines()).toEqual({});
+	});
+
+	it('keeps the entry if the reminder fires between the snapshot and cancel', async () => {
+		capacitorMock.getPlatform.mockReturnValue('web');
+		vi.mocked(LocalNotifications.getAll)
+			.mockResolvedValueOnce({ notifications: [{ id: 5 }] as never })
+			.mockResolvedValueOnce({ notifications: [{ id: 5 }] as never });
+		markHandled(5, '2026-09-05T11:00');
+
+		await cancelDeadlineNotification(5);
+
+		expect(getHandledDeadlines()).toEqual({ 5: '2026-09-05T11:00' });
+	});
+
+	it('keeps the ledger entry for an already-delivered reminder', async () => {
+		capacitorMock.getPlatform.mockReturnValue('web');
+		markHandled(5, '2026-09-05T11:00');
+
+		await cancelDeadlineNotification(5);
+
+		expect(getHandledDeadlines()).toEqual({ 5: '2026-09-05T11:00' });
+	});
+});
+
+describe('cancelCatchUpNativeDeadlineNotifications', () => {
+	it('cancels only catch-up reminders and unmarks them', async () => {
+		vi.mocked(LocalNotifications.getAll).mockResolvedValue({
+			notifications: [
+				{
+					id: 1,
+					extra: { source: 'deadline', catchUp: true, itemId: 1, deadline: 'd' }
+				} as never,
+				{ id: 2, extra: { source: 'deadline', itemId: 2, deadline: 'd2' } } as never
+			]
+		});
+		markHandled(1, 'd');
+		markHandled(2, 'd2');
+
+		await cancelCatchUpNativeDeadlineNotifications();
+
+		expect(LocalNotifications.cancel).toHaveBeenCalledWith({ notifications: [{ id: 1 }] });
+		expect(getHandledDeadlines()).toEqual({ 2: 'd2' });
+	});
+
+	it('does nothing when no catch-up reminders are pending', async () => {
+		vi.mocked(LocalNotifications.getAll).mockResolvedValue({
+			notifications: [{ id: 2, extra: { source: 'deadline' } } as never]
+		});
+
+		await cancelCatchUpNativeDeadlineNotifications();
+
+		expect(LocalNotifications.cancel).not.toHaveBeenCalled();
 	});
 });
 

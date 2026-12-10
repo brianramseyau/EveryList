@@ -1279,4 +1279,16 @@ export interface Registry {
       errorResponse: ExtractErrorResponse<Awaited<ReturnType<import('#controllers/push_subscriptions_controller').default['destroy']>>>
     }
   }
+  'push.push_subscriptions.catch_up': {
+    methods: ["POST"]
+    pattern: '/api/v1/push/catch-up'
+    types: {
+      body: ExtractBody<InferInput<(typeof import('#validators/catch_up_push').catchUpPushValidator)>>
+      paramsTuple: []
+      params: {}
+      query: ExtractQuery<InferInput<(typeof import('#validators/catch_up_push').catchUpPushValidator)>>
+      response: ExtractResponse<Awaited<ReturnType<import('#controllers/push_subscriptions_controller').default['catchUp']>>>
+      errorResponse: ExtractErrorResponse<Awaited<ReturnType<import('#controllers/push_subscriptions_controller').default['catchUp']>>> | { status: 422; response: { errors: SimpleError[] } }
+    }
+  }
 }

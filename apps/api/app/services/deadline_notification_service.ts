@@ -1,7 +1,8 @@
 import { DateTime } from 'luxon'
 import logger from '@adonisjs/core/services/logger'
-import { notificationBody } from '@everylist/shared'
+import { DEADLINE_CATCH_UP_MAX_AGE_DAYS, notificationBody } from '@everylist/shared'
 import Item from '#models/item'
+import List from '#models/list'
 import ListMember from '#models/list_member'
 import PushSubscription from '#models/push_subscription'
 import DeadlineNotificationSend from '#models/deadline_notification_send'
@@ -68,6 +69,122 @@ export function isNotificationDue(deadline: string, now: DateTime): boolean {
 }
 
 /**
+ * Serialises each item+subscription send across the two paths (the periodic
+ * scheduler and the user-triggered catch-up). Both read the send log, push,
+ * then record; without a lock they could both see no record and push the same
+ * item to the same device before either recorded it. A per-key promise chain
+ * keeps that check/send/record sequence atomic for the one pair that can
+ * collide, without holding unrelated recipients behind a whole catch-up batch.
+ * A failed task still releases its key, so a transient failure doesn't wedge
+ * later sends.
+ */
+const sendLocks = new Map<string, Promise<void>>()
+
+async function withSendLock<T>(key: string, task: () => Promise<T>): Promise<T> {
+  const previous = sendLocks.get(key)
+  let release!: () => void
+  const current = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  sendLocks.set(key, current)
+  await previous
+  try {
+    return await task()
+  } finally {
+    release()
+    if (sendLocks.get(key) === current) sendLocks.delete(key)
+  }
+}
+
+/**
+ * Records a successful push, then re-checks that the item still has the
+ * deadline actually sent. The user can edit the deadline while the push is in
+ * flight; that edit clears the send log, but this insert can land after the
+ * clear and would then suppress the *new* deadline's reminder. A compensating
+ * delete keeps the log honest. The unique index is per item+subscription, so a
+ * forced re-send upserts rather than adding a second row.
+ */
+async function recordSend(
+  itemId: number,
+  sentDeadline: string,
+  subscriptionId: number,
+  now: DateTime,
+  force: boolean
+): Promise<void> {
+  if (force) {
+    await DeadlineNotificationSend.updateOrCreate(
+      { itemId, pushSubscriptionId: subscriptionId },
+      { sentAt: now }
+    )
+  } else {
+    await DeadlineNotificationSend.create({
+      itemId,
+      pushSubscriptionId: subscriptionId,
+      sentAt: now,
+    })
+  }
+
+  // Only a deadline change invalidates the record; a check-off during the push
+  // must not erase delivery evidence (unchecking later would re-notify).
+  const stillMatches = await Item.query()
+    .where('id', itemId)
+    .where('deadline', sentDeadline)
+    .first()
+  if (!stillMatches) {
+    await DeadlineNotificationSend.query()
+      .where('itemId', itemId)
+      .where('pushSubscriptionId', subscriptionId)
+      .delete()
+  }
+}
+
+/** Re-reads the item and its list immediately before a send, so a check-off,
+ * delete, deadline edit or `useDeadline` toggle that happened while an earlier
+ * push was in flight cannot send a stale reminder. */
+async function itemStillPushable(itemId: number, sentDeadline: string): Promise<boolean> {
+  const current = await Item.query()
+    .where('id', itemId)
+    .where('deadline', sentDeadline)
+    .where('checked', false)
+    .whereNull('deletedAt')
+    .whereHas('list', (query) => query.where('useDeadline', true).whereNull('deletedAt'))
+    .first()
+  return current !== null
+}
+
+/** Catch-up sends additionally re-check that the subscription still belongs to
+ * the caller and that they are still an accepted member of the item's list —
+ * both can change while an earlier push in the same batch is in flight. */
+async function catchUpStillAuthorised(
+  itemId: number,
+  subscriptionId: number,
+  userId: number,
+  sentDeadline: string
+): Promise<Item | null> {
+  const owned = await PushSubscription.query()
+    .where('id', subscriptionId)
+    .where('userId', userId)
+    .first()
+  if (!owned) return null
+
+  const item = await Item.query()
+    .where('id', itemId)
+    .where('deadline', sentDeadline)
+    .where('checked', false)
+    .whereNull('deletedAt')
+    .whereHas('list', (query) =>
+      query
+        .where('useDeadline', true)
+        .whereNull('deletedAt')
+        .whereHas('members', (members) =>
+          members.where('userId', userId).whereNotNull('acceptedAt')
+        )
+    )
+    .first()
+  return item
+}
+
+/**
  * Checked periodically by `start/deadline_notification_scheduler.ts`. Finds
  * every unchecked item with a due deadline on a list with `useDeadline` on,
  * and sends a Web Push notification to every list member's subscribed
@@ -94,29 +211,30 @@ export async function sendDueDeadlineNotifications(now: DateTime = DateTime.now(
     const subscriptions = await PushSubscription.query().whereIn('userId', userIds)
     if (subscriptions.length === 0) continue
 
-    const alreadySent = await DeadlineNotificationSend.query()
-      .where('itemId', item.id)
-      .whereIn(
-        'pushSubscriptionId',
-        subscriptions.map((subscription) => subscription.id)
-      )
-    const alreadySentIds = new Set(alreadySent.map((send) => send.pushSubscriptionId))
-
     for (const subscription of subscriptions) {
-      if (alreadySentIds.has(subscription.id)) continue
-
       try {
-        await sendPush(subscription, {
-          title: item.name,
-          body: notificationBody(item.notes),
-          itemId: item.id,
-          listId: item.listId,
-          deadline: item.deadline!,
-        })
-        await DeadlineNotificationSend.create({
-          itemId: item.id,
-          pushSubscriptionId: subscription.id,
-          sentAt: now,
+        await withSendLock(`${item.id}:${subscription.id}`, async () => {
+          const already = await DeadlineNotificationSend.query()
+            .where('itemId', item.id)
+            .where('pushSubscriptionId', subscription.id)
+            .first()
+          if (already) return
+          const stillMember = await ListMember.query()
+            .where('listId', item.listId)
+            .where('userId', subscription.userId)
+            .whereNotNull('acceptedAt')
+            .first()
+          if (!stillMember) return
+          if (!(await itemStillPushable(item.id, item.deadline!))) return
+
+          await sendPush(subscription, {
+            title: item.name,
+            body: notificationBody(item.notes),
+            itemId: item.id,
+            listId: item.listId,
+            deadline: item.deadline!,
+          })
+          await recordSend(item.id, item.deadline!, subscription.id, now, false)
         })
       } catch (error) {
         logger.error(
@@ -126,4 +244,135 @@ export async function sendDueDeadlineNotifications(now: DateTime = DateTime.now(
       }
     }
   }
+}
+
+/**
+ * True once a deadline has actually passed — broader than `isNotificationDue`
+ * (which is only the narrow window during which the periodic scheduler sends).
+ * A date-only deadline is overdue the day after its date, matching web's
+ * `isOverdue`. Used by the catch-up path so items whose notification was never
+ * delivered (reset/reinstall, server down, created elsewhere) can still surface.
+ */
+export function isOverdueDeadline(deadline: string, now: DateTime): boolean {
+  if (hasTime(deadline)) return deadline <= nowLocalMinuteIso(now)
+  return deadline < todayLocalIso(now)
+}
+
+/** Whether an overdue deadline is recent enough for an *automatic* catch-up —
+ * `maxAgeDays` back from `now`, inclusive. See `DEADLINE_CATCH_UP_MAX_AGE_DAYS`. */
+export function isWithinCatchUpWindow(
+  deadline: string,
+  now: DateTime,
+  maxAgeDays: number
+): boolean {
+  const floor = now.minus({ hours: maxAgeDays * 24 })
+  // Compare the real trigger instant (with seconds) against the full cutoff,
+  // not a minute-truncated string.
+  const trigger = hasTime(deadline)
+    ? DateTime.fromISO(deadline, { zone: now.zone })
+    : DateTime.fromISO(`${deadline}T${pad(DEFAULT_NOTIFICATION_HOUR)}:00`, { zone: now.zone })
+  return trigger >= floor
+}
+
+export interface CatchUpOptions {
+  /** Limit the send to one of the caller's own subscriptions (the device that
+   * asked) instead of buzzing every device they own. */
+  subscriptionId?: number
+  /** The explicit "Send overdue reminders" action: ignore the send log and the
+   * automatic age window, re-sending every overdue item. */
+  force?: boolean
+}
+
+/**
+ * User-triggered counterpart to `sendDueDeadlineNotifications` (PLAN_38):
+ * notifies the given user's Web Push subscriptions for every unchecked item on
+ * one of their deadline-enabled lists whose deadline is due now or already
+ * past. Non-forced (automatic/enable-time) calls skip items already recorded in
+ * `deadline_notification_sends` and anything older than the shared catch-up
+ * window, so a long backlog can't storm. Forced calls re-send and update the
+ * send row rather than adding a second one (the unique index is per
+ * item+subscription). Returns how many pushes were sent.
+ */
+export async function sendOverdueNotificationsForUser(
+  userId: number,
+  now: DateTime = DateTime.now(),
+  options: CatchUpOptions = {}
+): Promise<number> {
+  const { subscriptionId, force = false } = options
+
+  const members = await ListMember.query().where('userId', userId).whereNotNull('acceptedAt')
+  if (members.length === 0) return 0
+
+  const lists = await List.query()
+    .whereIn(
+      'id',
+      members.map((member) => member.listId)
+    )
+    .where('useDeadline', true)
+    .whereNull('deletedAt')
+  if (lists.length === 0) return 0
+
+  const subscriptionQuery = PushSubscription.query().where('userId', userId)
+  if (subscriptionId !== undefined) subscriptionQuery.where('id', subscriptionId)
+  const subscriptions = await subscriptionQuery
+  if (subscriptions.length === 0) return 0
+
+  const candidates = await Item.query()
+    .whereIn(
+      'listId',
+      lists.map((list) => list.id)
+    )
+    .whereNull('deletedAt')
+    .where('checked', false)
+    .whereNotNull('deadline')
+
+  const items = candidates.filter((item) => {
+    const deadline = item.deadline!
+    if (!isNotificationDue(deadline, now) && !isOverdueDeadline(deadline, now)) return false
+    if (!force && !isWithinCatchUpWindow(deadline, now, DEADLINE_CATCH_UP_MAX_AGE_DAYS))
+      return false
+    return true
+  })
+
+  let sent = 0
+  for (const item of items) {
+    for (const subscription of subscriptions) {
+      try {
+        const didSend = await withSendLock(`${item.id}:${subscription.id}`, async () => {
+          if (!force) {
+            const already = await DeadlineNotificationSend.query()
+              .where('itemId', item.id)
+              .where('pushSubscriptionId', subscription.id)
+              .first()
+            if (already) return false
+          }
+          const authorised = await catchUpStillAuthorised(
+            item.id,
+            subscription.id,
+            userId,
+            item.deadline!
+          )
+          if (!authorised) return false
+
+          await sendPush(subscription, {
+            title: authorised.name,
+            body: notificationBody(authorised.notes),
+            itemId: authorised.id,
+            listId: authorised.listId,
+            deadline: authorised.deadline!,
+          })
+          await recordSend(item.id, item.deadline!, subscription.id, now, force)
+          return true
+        })
+        if (didSend) sent += 1
+      } catch (error) {
+        logger.error(
+          { err: error, itemId: item.id, subscriptionId: subscription.id },
+          'failed to send overdue deadline notification'
+        )
+      }
+    }
+  }
+
+  return sent
 }

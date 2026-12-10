@@ -28,6 +28,14 @@ function vapidSubject(): string {
 }
 
 /**
+ * How long a single Web Push request may stall before the socket is destroyed and
+ * the promise rejects. Needed because deadline sends are serialised (see
+ * `deadline_notification_service.ts`'s send queue): without a timeout one
+ * unresponsive push endpoint could hold up every later deadline notification.
+ */
+const PUSH_TIMEOUT_MS = 10_000
+
+/**
  * Sends one Web Push message to one subscription, using this instance's
  * lazily-generated VAPID keypair (`PushSetting.current()`). Deletes the
  * subscription row on a 404/410 — the browser's push service has confirmed
@@ -46,7 +54,8 @@ export async function sendPush(
         endpoint: subscription.endpoint,
         keys: { p256dh: subscription.p256Dh, auth: subscription.auth },
       },
-      JSON.stringify(payload)
+      JSON.stringify(payload),
+      { timeout: PUSH_TIMEOUT_MS }
     )
   } catch (error) {
     const statusCode = (error as { statusCode?: number }).statusCode

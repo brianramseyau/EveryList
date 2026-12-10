@@ -200,6 +200,7 @@ export interface ApiDefinition {
       publicKey: typeof routes['push.push_subscriptions.public_key']
       store: typeof routes['push.push_subscriptions.store']
       destroy: typeof routes['push.push_subscriptions.destroy']
+      catchUp: typeof routes['push.push_subscriptions.catch_up']
     }
   }
 }

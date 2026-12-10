@@ -110,6 +110,7 @@ export type ScannedRoutes = {
     'push.push_subscriptions.public_key': { paramsTuple?: []; params?: {} }
     'push.push_subscriptions.store': { paramsTuple?: []; params?: {} }
     'push.push_subscriptions.destroy': { paramsTuple: [ParamValue]; params: {'id': ParamValue} }
+    'push.push_subscriptions.catch_up': { paramsTuple?: []; params?: {} }
   }
   GET: {
     'event_stream': { paramsTuple?: []; params?: {} }
@@ -218,6 +219,7 @@ export type ScannedRoutes = {
     'invite_accept.accept': { paramsTuple: [ParamValue]; params: {'token': ParamValue} }
     'backupSettings.backup_settings.run': { paramsTuple?: []; params?: {} }
     'push.push_subscriptions.store': { paramsTuple?: []; params?: {} }
+    'push.push_subscriptions.catch_up': { paramsTuple?: []; params?: {} }
   }
   PATCH: {
     'profile.profile.update': { paramsTuple?: []; params?: {} }

@@ -105,3 +105,16 @@ export const mcpThrottle = limiter.define('mcp', (ctx) => {
   const key = ctx.auth.user?.currentAccessToken?.identifier ?? ctx.request.ip()
   return limiter.allowRequests(60).every('1 minute').usingKey(String(key))
 })
+
+/**
+ * Applied to `POST /push/catch-up` — each accepted request can enqueue a batch
+ * of pushed reminders, and a forced request re-sends every overdue item. Cap
+ * how many batches one account can kick off per minute; the endpoint is
+ * authenticated, so key by user id (falling back to IP defensively) and skip
+ * the limit under Japa like the other external-work limiters above.
+ */
+export const catchUpThrottle = limiter.define('catchUp', (ctx) => {
+  if (app.inTest) return limiter.noLimit()
+  const key = ctx.auth.user?.id ?? ctx.request.ip()
+  return limiter.allowRequests(6).every('1 minute').usingKey(String(key))
+})

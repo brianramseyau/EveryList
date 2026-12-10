@@ -42,10 +42,13 @@
 	import { resetApp } from '$lib/pwa/reset';
 	import { checkForUpdate } from '$lib/pwa/update';
 	import {
+		catchUpDeadlineNotifications,
 		disableDeadlineNotifications,
 		enableDeadlineNotifications,
 		getDeadlineNotificationsPreference,
-		notificationPlatform
+		getOverdueCatchUpPreference,
+		notificationPlatform,
+		setOverdueCatchUpPreference
 	} from '$lib/notifications/sync';
 	import { desktopInfo, isDesktop } from '$lib/platform/desktop';
 	import { checkForDesktopUpdate } from '$lib/platform/desktop-update';
@@ -91,6 +94,9 @@
 	let deadlineNotificationsEnabled = $state(false);
 	let deadlineNotificationsFeedback = $state<string | null>(null);
 	let deadlineNotificationsSupported = $state(false);
+	let overdueCatchUpEnabled = $state(true);
+	let overdueCatchUpFeedback = $state<string | null>(null);
+	let retriggeringOverdue = $state(false);
 	let rememberListScrollEnabled = $state(true);
 	let serverUrl = $state('');
 	let nativeInfo = $state<{ version: string; build: string } | null>(null);
@@ -200,6 +206,32 @@
 			await disableDeadlineNotifications();
 		}
 		deadlineNotificationsEnabled = enabled;
+	}
+
+	/** The "Remind me of overdue items when I open the app" sub-setting
+	 * (PLAN_38). Purely a persisted preference — no permission work needed, so
+	 * it can flip instantly. Turning it off also hides the manual button. */
+	function chooseOverdueCatchUp(enabled: boolean) {
+		overdueCatchUpEnabled = enabled;
+		overdueCatchUpFeedback = null;
+		setOverdueCatchUpPreference(enabled);
+	}
+
+	/** Manual counterpart to the automatic catch-up: notifies for every
+	 * currently-overdue pending item, regardless of the handled ledger or the
+	 * automatic 7-day window. */
+	async function retriggerOverdueNotifications() {
+		overdueCatchUpFeedback = null;
+		retriggeringOverdue = true;
+		try {
+			const count = await catchUpDeadlineNotifications({ manual: true });
+			overdueCatchUpFeedback =
+				count > 0 ? `Sent ${count} reminder${count === 1 ? '' : 's'}.` : 'No reminders were sent.';
+		} catch {
+			overdueCatchUpFeedback = "Couldn't send reminders — check your connection and try again.";
+		} finally {
+			retriggeringOverdue = false;
+		}
 	}
 
 	function chooseRememberListScroll(enabled: boolean) {
@@ -332,6 +364,7 @@
 		orientationPreference = getOrientationPreference();
 		shakeToUndoEnabled = getShakeToUndoPreference();
 		deadlineNotificationsEnabled = getDeadlineNotificationsPreference();
+		overdueCatchUpEnabled = getOverdueCatchUpPreference();
 		rememberListScrollEnabled = getRememberListScrollPreference();
 		deadlineNotificationsSupported = notificationPlatform() !== 'unsupported';
 		canLockOrientationNow = canLockOrientation();
@@ -695,6 +728,60 @@
 				<p class="px-4 pb-3 text-xs text-amber-600 dark:text-amber-400">
 					{deadlineNotificationsFeedback}
 				</p>
+			{/if}
+			{#if deadlineNotificationsEnabled}
+				<div class="ml-4 border-l border-gray-200 dark:border-gray-700">
+					<div
+						class="flex items-center justify-between border-t border-gray-200 px-4 py-3 dark:border-gray-700"
+					>
+						<span class="text-sm font-medium">Remind me of overdue items when I open the app</span>
+						<div
+							role="radiogroup"
+							aria-label="Remind me of overdue items when I open the app"
+							class="ml-3 flex shrink-0 overflow-hidden rounded-md border border-gray-200 dark:border-gray-700"
+						>
+							<button
+								type="button"
+								role="radio"
+								aria-checked={overdueCatchUpEnabled}
+								onclick={() => chooseOverdueCatchUp(true)}
+								class="border-l border-gray-200 px-3 py-1.5 text-sm font-medium first:border-l-0 dark:border-gray-700 {overdueCatchUpEnabled
+									? 'bg-primary-600 text-white'
+									: 'bg-transparent text-gray-600 hover:bg-gray-50 dark:text-gray-300 dark:hover:bg-gray-800'}"
+							>
+								On
+							</button>
+							<button
+								type="button"
+								role="radio"
+								aria-checked={!overdueCatchUpEnabled}
+								onclick={() => chooseOverdueCatchUp(false)}
+								class="border-l border-gray-200 px-3 py-1.5 text-sm font-medium dark:border-gray-700 {!overdueCatchUpEnabled
+									? 'bg-primary-600 text-white'
+									: 'bg-transparent text-gray-600 hover:bg-gray-50 dark:text-gray-300 dark:hover:bg-gray-800'}"
+							>
+								Off
+							</button>
+						</div>
+					</div>
+					{#if overdueCatchUpEnabled}
+						<div class="px-4 pb-3">
+							<button
+								type="button"
+								disabled={retriggeringOverdue}
+								onclick={retriggerOverdueNotifications}
+								class="rounded-md border border-gray-200 px-3 py-1.5 text-sm font-medium text-primary-700 hover:bg-gray-50 disabled:opacity-60 dark:border-gray-700 dark:text-primary-400 dark:hover:bg-gray-800"
+							>
+								{retriggeringOverdue ? 'Sending…' : 'Send overdue reminders'}
+							</button>
+							{#if overdueCatchUpFeedback}
+								<p class="mt-2 text-xs text-amber-600 dark:text-amber-400">
+									{overdueCatchUpFeedback}
+								</p>
+							{/if}
+						</div>
+					{/if}
+				</div>
 			{/if}
 		{/if}
 	</section>

@@ -2,9 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ItemDto, ListDto } from '@everylist/shared';
 import {
 	cancelAllElectronDeadlineNotifications,
+	notifyOverdueElectronDeadlineNotifications,
 	requestElectronNotificationPermission,
 	syncElectronDeadlineNotifications
 } from './electron';
+import { getHandledDeadlines, markHandled, resetHandledForTesting } from './handled';
 
 function makeList(overrides: Partial<ListDto> = {}): ListDto {
 	return {
@@ -47,9 +49,12 @@ beforeEach(() => {
 
 afterEach(() => {
 	cancelAllElectronDeadlineNotifications();
+	resetHandledForTesting();
+	window.localStorage.removeItem('everylist:serverUrl');
 	vi.useRealTimers();
 	vi.unstubAllGlobals();
 	vi.clearAllMocks();
+	vi.restoreAllMocks();
 });
 
 describe('requestElectronNotificationPermission', () => {
@@ -88,6 +93,62 @@ describe('syncElectronDeadlineNotifications', () => {
 		expect(NotificationSpy).toHaveBeenCalledWith('Return library book', {
 			body: ''
 		});
+	});
+
+	it('records the ledger only once the timer fires, so a quit-before-fire can still catch up', () => {
+		const NotificationSpy = vi.fn();
+		vi.stubGlobal('Notification', NotificationSpy);
+
+		const now = new Date(2026, 8, 5, 12, 0);
+		vi.setSystemTime(now);
+		const list = makeList();
+		const item = makeItem();
+		syncElectronDeadlineNotifications([list], new Map([[1, [item]]]), now);
+
+		expect(NotificationSpy).not.toHaveBeenCalled();
+		expect(getHandledDeadlines()).toEqual({});
+
+		vi.advanceTimersByTime(5 * 60 * 1000);
+
+		expect(NotificationSpy).toHaveBeenCalledOnce();
+		expect(getHandledDeadlines()).toEqual({ 1: '2026-09-05T12:05' });
+	});
+
+	it('drops a timer if the server changed before it fires', () => {
+		const NotificationSpy = vi.fn();
+		vi.stubGlobal('Notification', NotificationSpy);
+
+		const now = new Date(2026, 8, 5, 12, 0);
+		vi.setSystemTime(now);
+		window.localStorage.setItem('everylist:serverUrl', 'https://a.example.com');
+		const list = makeList();
+		const item = makeItem();
+		syncElectronDeadlineNotifications([list], new Map([[1, [item]]]), now);
+
+		window.localStorage.setItem('everylist:serverUrl', 'https://b.example.com');
+		vi.advanceTimersByTime(5 * 60 * 1000);
+
+		expect(NotificationSpy).not.toHaveBeenCalled();
+		window.localStorage.setItem('everylist:serverUrl', 'https://a.example.com');
+		expect(getHandledDeadlines()).toEqual({});
+	});
+
+	it('still delivers if storage becomes unreadable before the timer fires', () => {
+		const NotificationSpy = vi.fn();
+		vi.stubGlobal('Notification', NotificationSpy);
+
+		const now = new Date(2026, 8, 5, 12, 0);
+		vi.setSystemTime(now);
+		const list = makeList();
+		const item = makeItem();
+		syncElectronDeadlineNotifications([list], new Map([[1, [item]]]), now);
+		vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+			throw new Error('storage unavailable');
+		});
+
+		vi.advanceTimersByTime(5 * 60 * 1000);
+
+		expect(NotificationSpy).toHaveBeenCalledOnce();
 	});
 
 	it('cancels a timer for an item no longer due (checked off)', () => {
@@ -162,5 +223,74 @@ describe('cancelAllElectronDeadlineNotifications', () => {
 
 		vi.advanceTimersByTime(10 * 60 * 1000);
 		expect(NotificationSpy).not.toHaveBeenCalled();
+	});
+});
+
+describe('notifyOverdueElectronDeadlineNotifications', () => {
+	const now = new Date(2026, 8, 5, 12, 0);
+
+	it('shows a notification immediately for an overdue unhandled item and records it', () => {
+		const NotificationSpy = vi.fn();
+		vi.stubGlobal('Notification', NotificationSpy);
+		const item = makeItem({ id: 1, deadline: '2026-09-05T11:00' });
+
+		const count = notifyOverdueElectronDeadlineNotifications(
+			[makeList()],
+			new Map([[1, [item]]]),
+			now,
+			{ maxAgeDays: 7 }
+		);
+
+		expect(count).toBe(1);
+		expect(NotificationSpy).toHaveBeenCalledWith('Return library book', { body: '' });
+		expect(getHandledDeadlines()).toEqual({ 1: '2026-09-05T11:00' });
+	});
+
+	it('skips an item already handled for the same deadline', () => {
+		const NotificationSpy = vi.fn();
+		vi.stubGlobal('Notification', NotificationSpy);
+		markHandled(1, '2026-09-05T11:00');
+		const item = makeItem({ id: 1, deadline: '2026-09-05T11:00' });
+
+		const count = notifyOverdueElectronDeadlineNotifications(
+			[makeList()],
+			new Map([[1, [item]]]),
+			now,
+			{ maxAgeDays: 7 }
+		);
+
+		expect(count).toBe(0);
+		expect(NotificationSpy).not.toHaveBeenCalled();
+	});
+
+	it('re-notifies a handled item when forced', () => {
+		const NotificationSpy = vi.fn();
+		vi.stubGlobal('Notification', NotificationSpy);
+		markHandled(1, '2026-09-05T11:00');
+		const item = makeItem({ id: 1, deadline: '2026-09-05T11:00' });
+
+		const count = notifyOverdueElectronDeadlineNotifications(
+			[makeList()],
+			new Map([[1, [item]]]),
+			now,
+			{ force: true }
+		);
+
+		expect(count).toBe(1);
+		expect(NotificationSpy).toHaveBeenCalledOnce();
+	});
+
+	it('defaults to no age window when no options are given', () => {
+		const NotificationSpy = vi.fn();
+		vi.stubGlobal('Notification', NotificationSpy);
+		const item = makeItem({ id: 1, deadline: '2026-08-20T11:00' });
+
+		const count = notifyOverdueElectronDeadlineNotifications(
+			[makeList()],
+			new Map([[1, [item]]]),
+			now
+		);
+
+		expect(count).toBe(1);
 	});
 });
