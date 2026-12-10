@@ -21,6 +21,20 @@ tag; see `foundational/PLAN_35_PHASE_NATIVE_RELEASE_STREAMS.md`). Each entry has
 `pnpm prepare-android-release android-vX.Y.Z` refuses to bump versions until this file has an
 entry for `vX.Y.Z`, so write (or update) the entry on the release branch before bumping.
 
+## v1.8.4
+
+<!-- whats-new:start -->
+Overdue reminders now catch up when you open the app: still-unchecked items past their deadline are surfaced again, with a new option in Settings to send overdue reminders on demand. Recently Deleted items can be searched by name, and back always returns to the parent list or item.
+<!-- whats-new:end -->
+
+- **Overdue reminder catch-up** (#296) — deadline notifications now retrigger for items that are still unchecked and past their deadline: automatically when the app opens or resumes, once after notifications are enabled, and via a **Send overdue reminders** button in Settings. Each device keeps a handled ledger so automatic runs don't repeat, and automatic catch-up only looks back 7 days; the manual button re-sends every overdue item.
+- **Overdue catch-up setting** (#296) — a new "Remind me of overdue items when I open the app" sub-setting under Deadline notifications, on by default.
+- **Search Recently Deleted** (#295) — filter deleted items by name as you type; matching is case-insensitive and trimmed, with a distinct no-results message.
+- **Predictable back navigation** (#294) — back now always returns to the structural parent (item → its list, list → its lists) instead of following browser history.
+- **Dialog fix** (#294) — the tap that opens a confirmation dialog no longer immediately dismisses it.
+
+**Upgrading:** this build carries the updated web client (server `v1.8.3`). On-device catch-up in the Android app works against existing servers; the PWA's server-side catch-up needs server `v1.8.3` or later. No schema changes or migration on the Android side.
+
 ## v1.8.3
 
 <!-- whats-new:start -->
