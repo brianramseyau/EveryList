@@ -169,7 +169,12 @@ export async function catchUpDeadlineNotifications(
 		// signed-in user and retry once.
 		const status = (error as { status?: number }).status;
 		if (status === 404 && getDeadlineNotificationsPreference()) {
-			if (await requestPermissionAndSubscribe()) return (await postCatchUp()).sent;
+			if (await requestPermissionAndSubscribe()) {
+				// Re-subscribing is async; prefs may have been turned off meanwhile.
+				if (!getDeadlineNotificationsPreference()) return 0;
+				if (!manual && !getOverdueCatchUpPreference()) return 0;
+				return (await postCatchUp()).sent;
+			}
 		}
 		throw error;
 	}

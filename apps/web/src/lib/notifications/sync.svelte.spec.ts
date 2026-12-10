@@ -534,6 +534,32 @@ describe('catchUpDeadlineNotifications', () => {
 		expect(push.requestPermissionAndSubscribe).not.toHaveBeenCalled();
 	});
 
+	it('does not retry after re-registering if notifications were turned off', async () => {
+		vi.mocked(push.isPushSupported).mockReturnValue(true);
+		vi.mocked(push.isSubscribed).mockReturnValue(true);
+		vi.mocked(push.requestPermissionAndSubscribe).mockImplementation(async () => {
+			window.localStorage.removeItem('everylist:deadline-notifications-enabled');
+			return true;
+		});
+		vi.mocked(apiPost).mockRejectedValue(Object.assign(new Error('not found'), { status: 404 }));
+
+		expect(await catchUpDeadlineNotifications()).toBe(0);
+		expect(apiPost).toHaveBeenCalledTimes(1);
+	});
+
+	it('does not retry after re-registering if the catch-up setting was turned off', async () => {
+		vi.mocked(push.isPushSupported).mockReturnValue(true);
+		vi.mocked(push.isSubscribed).mockReturnValue(true);
+		vi.mocked(push.requestPermissionAndSubscribe).mockImplementation(async () => {
+			window.localStorage.setItem('everylist:deadline-overdue-catchup', 'off');
+			return true;
+		});
+		vi.mocked(apiPost).mockRejectedValue(Object.assign(new Error('not found'), { status: 404 }));
+
+		expect(await catchUpDeadlineNotifications()).toBe(0);
+		expect(apiPost).toHaveBeenCalledTimes(1);
+	});
+
 	it('does not re-register on a 404 when notifications are turned off mid-request', async () => {
 		vi.mocked(push.isPushSupported).mockReturnValue(true);
 		vi.mocked(push.isSubscribed).mockReturnValue(true);
