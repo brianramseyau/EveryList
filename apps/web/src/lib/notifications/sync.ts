@@ -2,6 +2,7 @@ import { Capacitor } from '@capacitor/core';
 import { DEADLINE_CATCH_UP_MAX_AGE_DAYS } from '@everylist/shared';
 import type { ItemDto } from '@everylist/shared';
 import { apiPost } from '$lib/api/client';
+import { getToken } from '$lib/api/token';
 import { fetchLists } from '$lib/api/lists';
 import { fetchItems } from '$lib/api/items';
 import { isDesktop } from '$lib/platform/desktop';
@@ -50,14 +51,23 @@ async function loadDeadlineItems(): Promise<{
 	itemsByListId: Map<number, ItemDto[]>;
 }> {
 	const lists = await fetchLists();
-	const deadlineLists = lists.filter((list) => list.useDeadline === true);
+	const accessibleLists: typeof lists = [];
 
 	const itemsByListId = new Map<number, ItemDto[]>();
-	for (const list of deadlineLists) {
-		itemsByListId.set(list.id, await fetchItems(list.id));
+	for (const list of lists) {
+		if (list.useDeadline !== true) continue;
+		try {
+			itemsByListId.set(list.id, await fetchItems(list.id));
+			accessibleLists.push(list);
+		} catch (error) {
+			// A list deleted/permission-revoked between the list fetch and its item
+			// fetch (404) must not block every other list's reminders — and must not
+			// be treated as an empty list (which would cancel its pending alarms).
+			if ((error as { status?: number }).status !== 404) throw error;
+		}
 	}
 
-	return { lists: deadlineLists, itemsByListId };
+	return { lists: accessibleLists, itemsByListId };
 }
 
 /** Fetches every deadline-enabled list's items and reschedules native/Electron
@@ -106,12 +116,14 @@ export async function catchUpDeadlineNotifications(
 	// server with client-side navigation, so a fetch or schedule that resumes
 	// after a switch must not record A's items under B's ledger namespace.
 	const server = serverIdentity();
+	const token = getToken();
 
 	if (platform === 'native') {
 		const { lists, itemsByListId } = await loadDeadlineItems();
-		// Preferences/server can change while the fetch above is in flight — check
-		// again at the delivery boundary so we don't schedule after cancellation.
+		// Preferences/server/session can change while the fetch above is in flight —
+		// check again at the delivery boundary so we don't schedule after logout.
 		if (serverIdentity() !== server) return 0;
+		if (getToken() !== token) return 0;
 		if (!getDeadlineNotificationsPreference()) return 0;
 		if (!manual && !getOverdueCatchUpPreference()) return 0;
 		const count = await notifyOverdueNativeDeadlineNotifications(
@@ -122,7 +134,7 @@ export async function catchUpDeadlineNotifications(
 		);
 		// The same changes can land while `registerActionTypes`/`schedule` are in
 		// flight. Cancel the just-added batch if so.
-		if (serverIdentity() !== server) {
+		if (serverIdentity() !== server || getToken() !== token) {
 			await cancelCatchUpNativeDeadlineNotifications();
 			return 0;
 		}
@@ -140,6 +152,7 @@ export async function catchUpDeadlineNotifications(
 	if (platform === 'electron') {
 		const { lists, itemsByListId } = await loadDeadlineItems();
 		if (serverIdentity() !== server) return 0;
+		if (getToken() !== token) return 0;
 		if (!getDeadlineNotificationsPreference()) return 0;
 		if (!manual && !getOverdueCatchUpPreference()) return 0;
 		return notifyOverdueElectronDeadlineNotifications(

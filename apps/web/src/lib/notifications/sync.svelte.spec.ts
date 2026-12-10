@@ -58,6 +58,7 @@ function reset() {
 	window.localStorage.removeItem('everylist:deadline-notifications-enabled');
 	window.localStorage.removeItem('everylist:deadline-overdue-catchup');
 	window.localStorage.removeItem('everylist:serverUrl');
+	window.localStorage.removeItem('everylist:token');
 	Reflect.deleteProperty(window, 'everylistDesktop');
 }
 
@@ -110,6 +111,34 @@ describe('resyncDeadlineNotifications', () => {
 			new Map([[1, [{ id: 10 }]]]),
 			now
 		);
+	});
+
+	it('skips a list that 404s during the item fetch but still syncs the rest', async () => {
+		vi.mocked(Capacitor.isNativePlatform).mockReturnValue(true);
+		vi.mocked(fetchLists).mockResolvedValue([
+			{ id: 1, useDeadline: true },
+			{ id: 2, useDeadline: true }
+		] as never);
+		vi.mocked(fetchItems).mockImplementation(async (id: number) => {
+			if (id === 1) throw Object.assign(new Error('gone'), { status: 404 });
+			return [{ id: 22 }] as never;
+		});
+
+		await resyncDeadlineNotifications();
+
+		expect(native.syncNativeDeadlineNotifications).toHaveBeenCalledWith(
+			[{ id: 2, useDeadline: true }],
+			new Map([[2, [{ id: 22 }]]]),
+			expect.any(Date)
+		);
+	});
+
+	it('still rejects the resync on a non-404 item-fetch failure', async () => {
+		vi.mocked(Capacitor.isNativePlatform).mockReturnValue(true);
+		vi.mocked(fetchLists).mockResolvedValue([{ id: 1, useDeadline: true }] as never);
+		vi.mocked(fetchItems).mockRejectedValue(Object.assign(new Error('boom'), { status: 500 }));
+
+		await expect(resyncDeadlineNotifications()).rejects.toMatchObject({ status: 500 });
 	});
 
 	it('aborts the resync if the server changes while loading', async () => {
@@ -397,6 +426,44 @@ describe('catchUpDeadlineNotifications', () => {
 
 		expect(await catchUpDeadlineNotifications()).toBe(0);
 		expect(electron.notifyOverdueElectronDeadlineNotifications).not.toHaveBeenCalled();
+	});
+
+	it('aborts native delivery when the session changes while loading', async () => {
+		vi.mocked(Capacitor.isNativePlatform).mockReturnValue(true);
+		window.localStorage.setItem('everylist:token', 'token-a');
+		vi.mocked(fetchLists).mockImplementation(async () => {
+			window.localStorage.removeItem('everylist:token');
+			return [{ id: 1, useDeadline: true }] as never;
+		});
+		vi.mocked(fetchItems).mockResolvedValue([]);
+
+		expect(await catchUpDeadlineNotifications()).toBe(0);
+		expect(native.notifyOverdueNativeDeadlineNotifications).not.toHaveBeenCalled();
+	});
+
+	it('aborts electron delivery when the session changes while loading', async () => {
+		vi.mocked(isDesktop).mockReturnValue(true);
+		window.localStorage.setItem('everylist:token', 'token-a');
+		vi.mocked(fetchLists).mockImplementation(async () => {
+			window.localStorage.removeItem('everylist:token');
+			return [] as never;
+		});
+
+		expect(await catchUpDeadlineNotifications()).toBe(0);
+		expect(electron.notifyOverdueElectronDeadlineNotifications).not.toHaveBeenCalled();
+	});
+
+	it('cancels native catch-up reminders when the session changes during scheduling', async () => {
+		vi.mocked(Capacitor.isNativePlatform).mockReturnValue(true);
+		window.localStorage.setItem('everylist:token', 'token-a');
+		vi.mocked(fetchLists).mockResolvedValue([]);
+		vi.mocked(native.notifyOverdueNativeDeadlineNotifications).mockImplementation(async () => {
+			window.localStorage.removeItem('everylist:token');
+			return 1;
+		});
+
+		expect(await catchUpDeadlineNotifications()).toBe(0);
+		expect(native.cancelCatchUpNativeDeadlineNotifications).toHaveBeenCalled();
 	});
 
 	it('aborts automatic native delivery when the catch-up setting is turned off while loading', async () => {
