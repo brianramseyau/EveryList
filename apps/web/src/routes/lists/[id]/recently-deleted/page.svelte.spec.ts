@@ -204,6 +204,7 @@ describe('Recently Deleted +page.svelte', () => {
 		await page.getByRole('button', { name: 'Edit Eggs' }).click();
 
 		await expect.element(deleteButton).toBeDisabled();
+		deleteButton.element().dispatchEvent(new MouseEvent('click', { bubbles: true }));
 		const confirm = page.getByRole('button', { name: 'Confirm' });
 		await expect.element(confirm).toBeDisabled();
 		confirm.element().dispatchEvent(new MouseEvent('click', { bubbles: true }));
@@ -214,7 +215,10 @@ describe('Recently Deleted +page.svelte', () => {
 	});
 
 	it('blocks edit and restore while that item is being purged', async () => {
-		vi.mocked(fetchRecentItems).mockResolvedValue([makeItem({ id: 300, name: 'Eggs' })]);
+		vi.mocked(fetchRecentItems).mockResolvedValue([
+			makeItem({ id: 300, name: 'Eggs' }),
+			makeItem({ id: 301, name: 'Milk' })
+		]);
 		let resolvePurge!: () => void;
 		vi.mocked(purgeItem).mockReturnValue(
 			new Promise((resolve) => {
@@ -230,15 +234,22 @@ describe('Recently Deleted +page.svelte', () => {
 
 		const edit = page.getByRole('button', { name: 'Edit Eggs' });
 		const restore = page.getByRole('button', { name: 'Restore Eggs to list' });
+		const otherDelete = page.getByRole('button', { name: 'Permanently delete Milk' });
 		await expect.element(edit).toBeDisabled();
 		await expect.element(restore).toBeDisabled();
+		await expect.element(otherDelete).toBeDisabled();
 		edit.element().dispatchEvent(new MouseEvent('click', { bubbles: true }));
 		restore.element().dispatchEvent(new MouseEvent('click', { bubbles: true }));
+		otherDelete.element().dispatchEvent(new MouseEvent('click', { bubbles: true }));
 
 		expect(restoreItem).not.toHaveBeenCalled();
 		expect(goto).not.toHaveBeenCalled();
+		await expect
+			.element(page.getByText('Permanently delete "Milk"? This can\'t be undone.'))
+			.not.toBeInTheDocument();
 		resolvePurge();
-		await expect.element(page.getByText('Nothing recently deleted.')).toBeInTheDocument();
+		await expect.element(page.getByText('Eggs')).not.toBeInTheDocument();
+		await expect.element(page.getByText('Milk')).toBeInTheDocument();
 	});
 
 	it('shows the ApiError message and reloads when restoring before edit fails', async () => {

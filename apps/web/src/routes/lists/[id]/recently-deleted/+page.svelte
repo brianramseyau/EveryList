@@ -88,6 +88,11 @@
 		}
 	}
 
+	function beginPurge(item: ItemDto) {
+		if (purging || pendingRestores.has(item.id)) return;
+		confirmingPurgeId = item.id;
+	}
+
 	// A plain string built here (vs. an inline `{`...`}` template literal in the markup below)
 	// avoids the Svelte compiler's defensive `?? ''` fallback around multi-part interpolated
 	// text — item.name is never nullish, so that branch would sit permanently uncovered.
@@ -154,8 +159,8 @@
 					type="button"
 					aria-label={`Permanently delete ${item.name}`}
 					class="flex h-11 w-11 shrink-0 items-center justify-center text-gray-400 hover:text-red-600 disabled:opacity-50 dark:hover:text-red-400"
-					disabled={busy}
-					onclick={() => (confirmingPurgeId = item.id)}
+					disabled={busy || purging}
+					onclick={() => beginPurge(item)}
 				>
 					<Icon name="deleteForever" class="h-5 w-5" />
 				</button>
