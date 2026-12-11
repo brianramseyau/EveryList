@@ -51,7 +51,7 @@
 	}
 
 	async function restoreRecentItem(item: ItemDto) {
-		if (pendingRestores.has(item.id)) return;
+		if (pendingRestores.has(item.id) || (purging && confirmingPurgeId === item.id)) return;
 		pendingRestores.add(item.id);
 		error = null;
 		recentItems = recentItems.filter((current) => current.id !== item.id);
@@ -69,7 +69,7 @@
 	// only accepts active rows), so editing first restores it and then opens its
 	// normal edit screen.
 	async function editRecentItem(item: ItemDto) {
-		if (pendingRestores.has(item.id)) return;
+		if (pendingRestores.has(item.id) || (purging && confirmingPurgeId === item.id)) return;
 		pendingRestores.add(item.id);
 		error = null;
 		try {
@@ -129,12 +129,13 @@
 	emptyMessage="Nothing recently deleted."
 >
 	{#snippet row(item: ItemDto)}
+		{@const busy = pendingRestores.has(item.id) || (purging && confirmingPurgeId === item.id)}
 		<div class="flex items-center gap-2">
 			<button
 				type="button"
 				aria-label={`Restore ${item.name} to list`}
 				class="flex min-w-0 flex-1 items-center gap-2 text-left disabled:opacity-50"
-				disabled={pendingRestores.has(item.id)}
+				disabled={busy}
 				onclick={() => restoreRecentItem(item)}
 			>
 				<span class="wrap-anywhere">{item.name}</span>
@@ -144,7 +145,7 @@
 					type="button"
 					aria-label={`Edit ${item.name}`}
 					class="flex h-11 w-11 shrink-0 items-center justify-center text-primary-600 disabled:opacity-50 dark:text-primary-400"
-					disabled={pendingRestores.has(item.id)}
+					disabled={busy}
 					onclick={() => editRecentItem(item)}
 				>
 					<Icon name="pencil" class="h-5 w-5" />
@@ -153,7 +154,7 @@
 					type="button"
 					aria-label={`Permanently delete ${item.name}`}
 					class="flex h-11 w-11 shrink-0 items-center justify-center text-gray-400 hover:text-red-600 disabled:opacity-50 dark:hover:text-red-400"
-					disabled={pendingRestores.has(item.id)}
+					disabled={busy}
 					onclick={() => (confirmingPurgeId = item.id)}
 				>
 					<Icon name="deleteForever" class="h-5 w-5" />
@@ -168,7 +169,7 @@
 				<button
 					type="button"
 					class="ml-auto shrink-0 text-sm font-medium text-red-600 dark:text-red-400"
-					disabled={purging || pendingRestores.has(item.id)}
+					disabled={busy}
 					onclick={() => confirmPurge(item)}
 				>
 					{purging ? 'Deleting…' : 'Confirm'}
