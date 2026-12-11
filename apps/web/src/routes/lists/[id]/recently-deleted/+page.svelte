@@ -96,6 +96,7 @@
 	}
 
 	async function confirmPurge(item: ItemDto) {
+		if (pendingRestores.has(item.id)) return;
 		purging = true;
 		error = null;
 		try {
@@ -151,7 +152,8 @@
 				<button
 					type="button"
 					aria-label={`Permanently delete ${item.name}`}
-					class="flex h-11 w-11 shrink-0 items-center justify-center text-gray-400 hover:text-red-600 dark:hover:text-red-400"
+					class="flex h-11 w-11 shrink-0 items-center justify-center text-gray-400 hover:text-red-600 disabled:opacity-50 dark:hover:text-red-400"
+					disabled={pendingRestores.has(item.id)}
 					onclick={() => (confirmingPurgeId = item.id)}
 				>
 					<Icon name="deleteForever" class="h-5 w-5" />
@@ -166,7 +168,7 @@
 				<button
 					type="button"
 					class="ml-auto shrink-0 text-sm font-medium text-red-600 dark:text-red-400"
-					disabled={purging}
+					disabled={purging || pendingRestores.has(item.id)}
 					onclick={() => confirmPurge(item)}
 				>
 					{purging ? 'Deleting…' : 'Confirm'}

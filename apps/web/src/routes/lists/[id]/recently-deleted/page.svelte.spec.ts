@@ -183,6 +183,36 @@ describe('Recently Deleted +page.svelte', () => {
 		await expect.poll(() => vi.mocked(goto).mock.calls.length).toBe(1);
 	});
 
+	it('blocks permanent deletion while that item is restoring for edit', async () => {
+		vi.mocked(fetchRecentItems).mockResolvedValue([makeItem({ id: 300, name: 'Eggs' })]);
+		let resolveRestore!: (value: ItemDto) => void;
+		vi.mocked(restoreItem).mockReturnValue(
+			new Promise((resolve) => {
+				resolveRestore = resolve;
+			})
+		);
+
+		render(RecentlyDeletedPage);
+		await expect.element(page.getByText('Eggs')).toBeInTheDocument();
+
+		const deleteButton = page.getByRole('button', { name: 'Permanently delete Eggs' });
+		await deleteButton.click();
+		await expect
+			.element(page.getByText('Permanently delete "Eggs"? This can\'t be undone.'))
+			.toBeInTheDocument();
+
+		await page.getByRole('button', { name: 'Edit Eggs' }).click();
+
+		await expect.element(deleteButton).toBeDisabled();
+		const confirm = page.getByRole('button', { name: 'Confirm' });
+		await expect.element(confirm).toBeDisabled();
+		confirm.element().dispatchEvent(new MouseEvent('click', { bubbles: true }));
+
+		expect(purgeItem).not.toHaveBeenCalled();
+		resolveRestore(makeItem({ id: 300, name: 'Eggs', deletedAt: null }));
+		await expect.poll(() => vi.mocked(goto).mock.calls.length).toBe(1);
+	});
+
 	it('shows the ApiError message and reloads when restoring before edit fails', async () => {
 		let resolveReload: (items: ItemDto[]) => void = () => {};
 		vi.mocked(fetchRecentItems)
