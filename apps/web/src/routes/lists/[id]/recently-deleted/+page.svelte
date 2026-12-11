@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { SvelteSet } from 'svelte/reactivity';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { resolve } from '$app/paths';
@@ -19,12 +20,15 @@
 	let error = $state<string | null>(null);
 	let confirmingPurgeId = $state<number | null>(null);
 	let purging = $state(false);
+	// Restores started by Edit can take a moment; guard against a second tap
+	// enqueueing a duplicate restore for the same row while the first is in flight.
+	const pendingRestores = new SvelteSet<number>();
 
-	async function loadAll() {
+	async function loadAll(preserveError = false) {
 		loading = true;
 		try {
 			[list, recentItems] = await Promise.all([fetchList(listId), fetchRecentItems(listId)]);
-			error = null;
+			if (!preserveError) error = null;
 		} catch (err) {
 			error = err instanceof ApiError ? err.message : 'Failed to load recently deleted items.';
 		} finally {
@@ -47,12 +51,17 @@
 	}
 
 	async function restoreRecentItem(item: ItemDto) {
+		if (pendingRestores.has(item.id)) return;
+		pendingRestores.add(item.id);
+		error = null;
 		recentItems = recentItems.filter((current) => current.id !== item.id);
 		try {
 			await restoreItem(listId, item.id);
 		} catch (err) {
 			error = err instanceof ApiError ? err.message : 'Failed to restore item.';
-			void loadAll();
+			void loadAll(true);
+		} finally {
+			pendingRestores.delete(item.id);
 		}
 	}
 
@@ -60,6 +69,9 @@
 	// only accepts active rows), so editing first restores it and then opens its
 	// normal edit screen.
 	async function editRecentItem(item: ItemDto) {
+		if (pendingRestores.has(item.id)) return;
+		pendingRestores.add(item.id);
+		error = null;
 		try {
 			await restoreItem(listId, item.id);
 			await goto(
@@ -70,7 +82,9 @@
 			);
 		} catch (err) {
 			error = err instanceof ApiError ? err.message : 'Failed to restore item.';
-			void loadAll();
+			void loadAll(true);
+		} finally {
+			pendingRestores.delete(item.id);
 		}
 	}
 
@@ -83,6 +97,7 @@
 
 	async function confirmPurge(item: ItemDto) {
 		purging = true;
+		error = null;
 		try {
 			await purgeItem(listId, item.id);
 			recentItems = recentItems.filter((current) => current.id !== item.id);
@@ -117,7 +132,8 @@
 			<button
 				type="button"
 				aria-label={`Restore ${item.name} to list`}
-				class="flex min-w-0 flex-1 items-center gap-2 text-left"
+				class="flex min-w-0 flex-1 items-center gap-2 text-left disabled:opacity-50"
+				disabled={pendingRestores.has(item.id)}
 				onclick={() => restoreRecentItem(item)}
 			>
 				<span class="wrap-anywhere">{item.name}</span>
@@ -126,7 +142,8 @@
 				<button
 					type="button"
 					aria-label={`Edit ${item.name}`}
-					class="flex h-11 w-11 shrink-0 items-center justify-center text-primary-600 dark:text-primary-400"
+					class="flex h-11 w-11 shrink-0 items-center justify-center text-primary-600 disabled:opacity-50 dark:text-primary-400"
+					disabled={pendingRestores.has(item.id)}
 					onclick={() => editRecentItem(item)}
 				>
 					<Icon name="pencil" class="h-5 w-5" />

@@ -157,6 +157,32 @@ describe('Recently Deleted +page.svelte', () => {
 		expect(goto).toHaveBeenCalledWith('/lists/1/items/300');
 	});
 
+	it('ignores further edit or restore taps while that item is restoring', async () => {
+		vi.mocked(fetchRecentItems).mockResolvedValue([makeItem({ id: 300, name: 'Eggs' })]);
+		let resolveRestore!: (value: ItemDto) => void;
+		vi.mocked(restoreItem).mockReturnValue(
+			new Promise((resolve) => {
+				resolveRestore = resolve;
+			})
+		);
+
+		render(RecentlyDeletedPage);
+		await expect.element(page.getByText('Eggs')).toBeInTheDocument();
+
+		const edit = page.getByRole('button', { name: 'Edit Eggs' });
+		const restore = page.getByRole('button', { name: 'Restore Eggs to list' });
+		await edit.click();
+
+		await expect.element(edit).toBeDisabled();
+		await expect.element(restore).toBeDisabled();
+		edit.element().dispatchEvent(new MouseEvent('click', { bubbles: true }));
+		restore.element().dispatchEvent(new MouseEvent('click', { bubbles: true }));
+
+		expect(restoreItem).toHaveBeenCalledTimes(1);
+		resolveRestore(makeItem({ id: 300, name: 'Eggs', deletedAt: null }));
+		await expect.poll(() => vi.mocked(goto).mock.calls.length).toBe(1);
+	});
+
 	it('shows the ApiError message and reloads when restoring before edit fails', async () => {
 		let resolveReload: (items: ItemDto[]) => void = () => {};
 		vi.mocked(fetchRecentItems)
@@ -172,6 +198,7 @@ describe('Recently Deleted +page.svelte', () => {
 		await expect.element(page.getByText('Could not restore')).toBeInTheDocument();
 		expect(goto).not.toHaveBeenCalled();
 		resolveReload([]);
+		await expect.element(page.getByText('Could not restore')).toBeInTheDocument();
 	});
 
 	it('shows a generic error and reloads when restoring before edit fails without an ApiError', async () => {
@@ -189,6 +216,7 @@ describe('Recently Deleted +page.svelte', () => {
 		await expect.element(page.getByText('Failed to restore item.')).toBeInTheDocument();
 		expect(goto).not.toHaveBeenCalled();
 		resolveReload([]);
+		await expect.element(page.getByText('Failed to restore item.')).toBeInTheDocument();
 	});
 
 	it('filters recently deleted items by name as you type, case-insensitively', async () => {
