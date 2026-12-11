@@ -136,6 +136,28 @@ describe('Favorites +page.svelte', () => {
 		await expect.element(page.getByText('(1 bunch)')).not.toBeInTheDocument();
 	});
 
+	it('filters favorites by name as you type, case-insensitively', async () => {
+		const bread = { ...bananas, id: 2, name: 'Bread', defaultQuantity: null };
+		vi.mocked(fetchFavorites).mockResolvedValue([bananas, bread]);
+
+		render(FavoritesPage);
+		await expect.element(page.getByText('Bread')).toBeInTheDocument();
+
+		await page.getByPlaceholder('Search favorites…').fill('BAN');
+
+		await expect.element(page.getByText('Bananas')).toBeInTheDocument();
+		await expect.element(page.getByText('Bread')).not.toBeInTheDocument();
+	});
+
+	it('shows a no-match message when the search matches nothing', async () => {
+		render(FavoritesPage);
+		await expect.element(page.getByText('Bananas')).toBeInTheDocument();
+
+		await page.getByPlaceholder('Search favorites…').fill('zzz');
+
+		await expect.element(page.getByText('No items match "zzz".')).toBeInTheDocument();
+	});
+
 	it('removes a favorite', async () => {
 		render(FavoritesPage);
 		await expect.element(page.getByText('Bananas')).toBeInTheDocument();

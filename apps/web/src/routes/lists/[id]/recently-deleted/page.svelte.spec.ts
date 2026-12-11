@@ -137,10 +137,58 @@ describe('Recently Deleted +page.svelte', () => {
 		render(RecentlyDeletedPage);
 		await expect.element(page.getByText('Eggs')).toBeInTheDocument();
 
-		await page.getByRole('button', { name: 'Restore' }).click();
+		await page.getByRole('button', { name: 'Restore Eggs to list' }).click();
 
 		expect(restoreItem).toHaveBeenCalledWith(1, 300);
 		await expect.element(page.getByText('Nothing recently deleted.')).toBeInTheDocument();
+	});
+
+	it('restores an item and opens its editor when Edit is tapped', async () => {
+		vi.mocked(fetchRecentItems).mockResolvedValue([makeItem({ id: 300, name: 'Eggs' })]);
+		vi.mocked(restoreItem).mockResolvedValue(makeItem({ id: 300, name: 'Eggs', deletedAt: null }));
+
+		render(RecentlyDeletedPage);
+		await expect.element(page.getByText('Eggs')).toBeInTheDocument();
+
+		await page.getByRole('button', { name: 'Edit Eggs' }).click();
+
+		expect(restoreItem).toHaveBeenCalledWith(1, 300);
+		await expect.poll(() => vi.mocked(goto).mock.calls.length).toBe(1);
+		expect(goto).toHaveBeenCalledWith('/lists/1/items/300');
+	});
+
+	it('shows the ApiError message and reloads when restoring before edit fails', async () => {
+		let resolveReload: (items: ItemDto[]) => void = () => {};
+		vi.mocked(fetchRecentItems)
+			.mockResolvedValueOnce([makeItem({ id: 300, name: 'Eggs' })])
+			.mockImplementationOnce(() => new Promise((resolve) => (resolveReload = resolve)));
+		vi.mocked(restoreItem).mockRejectedValue(new ApiError(500, 'Could not restore'));
+
+		render(RecentlyDeletedPage);
+		await expect.element(page.getByText('Eggs')).toBeInTheDocument();
+
+		await page.getByRole('button', { name: 'Edit Eggs' }).click();
+
+		await expect.element(page.getByText('Could not restore')).toBeInTheDocument();
+		expect(goto).not.toHaveBeenCalled();
+		resolveReload([]);
+	});
+
+	it('shows a generic error and reloads when restoring before edit fails without an ApiError', async () => {
+		let resolveReload: (items: ItemDto[]) => void = () => {};
+		vi.mocked(fetchRecentItems)
+			.mockResolvedValueOnce([makeItem({ id: 300, name: 'Eggs' })])
+			.mockImplementationOnce(() => new Promise((resolve) => (resolveReload = resolve)));
+		vi.mocked(restoreItem).mockRejectedValue(new TypeError('network down'));
+
+		render(RecentlyDeletedPage);
+		await expect.element(page.getByText('Eggs')).toBeInTheDocument();
+
+		await page.getByRole('button', { name: 'Edit Eggs' }).click();
+
+		await expect.element(page.getByText('Failed to restore item.')).toBeInTheDocument();
+		expect(goto).not.toHaveBeenCalled();
+		resolveReload([]);
 	});
 
 	it('filters recently deleted items by name as you type, case-insensitively', async () => {
@@ -182,7 +230,7 @@ describe('Recently Deleted +page.svelte', () => {
 		render(RecentlyDeletedPage);
 		await expect.element(page.getByText('Eggs')).toBeInTheDocument();
 
-		await page.getByRole('button', { name: 'Restore' }).click();
+		await page.getByRole('button', { name: 'Restore Eggs to list' }).click();
 
 		await expect.poll(() => vi.mocked(fetchRecentItems).mock.calls.length).toBe(2);
 		await expect.element(page.getByText('Eggs')).toBeInTheDocument();
@@ -195,7 +243,7 @@ describe('Recently Deleted +page.svelte', () => {
 		render(RecentlyDeletedPage);
 		await expect.element(page.getByText('Eggs')).toBeInTheDocument();
 
-		await page.getByRole('button', { name: 'Restore' }).click();
+		await page.getByRole('button', { name: 'Restore Eggs to list' }).click();
 
 		await expect.poll(() => vi.mocked(fetchRecentItems).mock.calls.length).toBe(2);
 		await expect.element(page.getByText('Eggs')).toBeInTheDocument();
@@ -207,7 +255,7 @@ describe('Recently Deleted +page.svelte', () => {
 		render(RecentlyDeletedPage);
 		await expect.element(page.getByText('Eggs')).toBeInTheDocument();
 
-		await page.getByRole('button', { name: 'Delete permanently' }).click();
+		await page.getByRole('button', { name: 'Permanently delete Eggs' }).click();
 		await expect
 			.element(page.getByText('Permanently delete "Eggs"? This can\'t be undone.'))
 			.toBeInTheDocument();
@@ -232,7 +280,7 @@ describe('Recently Deleted +page.svelte', () => {
 		render(RecentlyDeletedPage);
 		await expect.element(page.getByText('Eggs')).toBeInTheDocument();
 
-		await page.getByRole('button', { name: 'Delete permanently' }).click();
+		await page.getByRole('button', { name: 'Permanently delete Eggs' }).click();
 		await page.getByRole('button', { name: 'Confirm' }).click();
 
 		expect(purgeItem).toHaveBeenCalledWith(1, 300);
@@ -249,7 +297,7 @@ describe('Recently Deleted +page.svelte', () => {
 		render(RecentlyDeletedPage);
 		await expect.element(page.getByText('Eggs')).toBeInTheDocument();
 
-		await page.getByRole('button', { name: 'Delete permanently' }).click();
+		await page.getByRole('button', { name: 'Permanently delete Eggs' }).click();
 		await page.getByRole('button', { name: 'Confirm' }).click();
 
 		await expect.element(page.getByText('Could not delete')).toBeInTheDocument();
@@ -263,7 +311,7 @@ describe('Recently Deleted +page.svelte', () => {
 		render(RecentlyDeletedPage);
 		await expect.element(page.getByText('Eggs')).toBeInTheDocument();
 
-		await page.getByRole('button', { name: 'Delete permanently' }).click();
+		await page.getByRole('button', { name: 'Permanently delete Eggs' }).click();
 		await page.getByRole('button', { name: 'Confirm' }).click();
 
 		await expect.element(page.getByText('Failed to delete item.')).toBeInTheDocument();
