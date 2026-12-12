@@ -21,6 +21,19 @@ tag; see `foundational/PLAN_35_PHASE_NATIVE_RELEASE_STREAMS.md`). Each entry has
 `pnpm prepare-android-release android-vX.Y.Z` refuses to bump versions until this file has an
 entry for `vX.Y.Z`, so write (or update) the entry on the release branch before bumping.
 
+## v1.8.5
+
+<!-- whats-new:start -->
+Favorites now has search-as-you-type, and the Favorites and Recently Deleted screens share one consistent layout with matching row taps and action icons. Editing a Recently Deleted item now restores it first, and row actions are disabled while a restore or purge is in progress.
+<!-- whats-new:end -->
+
+- **Search Favorites** (#299) — filter favorites by name as you type; matching is case-insensitive and trimmed, with a distinct no-results message.
+- **Consistent Favorites and Recently Deleted screens** (#299) — both now share one filterable list layout, so row taps and action icons behave the same on both.
+- **Edit a deleted item** (#299) — editing a Recently Deleted item now restores it before opening the editor, since updates only apply to active items. Duplicate restores are guarded against.
+- **Safer row actions** (#299) — permanent delete and Confirm are disabled while an item is restoring, edits are blocked while an item is purging, all row actions are disabled while busy, and action errors stay visible after the reload.
+
+**Upgrading:** this build carries the updated web client (server `v1.8.4`). No schema changes or migration on the Android side; the client changes work against existing servers.
+
 ## v1.8.4
 
 <!-- whats-new:start -->
