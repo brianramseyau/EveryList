@@ -2,6 +2,13 @@ import { page } from 'vitest/browser';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render } from 'vitest-browser-svelte';
 import IconPicker from './IconPicker.svelte';
+import { suppressPullToRefresh } from '$lib/pull-to-refresh';
+
+vi.mock('$lib/pull-to-refresh', () => ({
+	suppressPullToRefresh: vi.fn(() => vi.fn())
+}));
+
+const suppress = vi.mocked(suppressPullToRefresh);
 
 describe('IconPicker.svelte', () => {
 	// Picking an icon records a real favorite via $lib/icons/favorites.ts's
@@ -12,6 +19,7 @@ describe('IconPicker.svelte', () => {
 	// suggestions" tests nor another file's are at the mercy of run order.
 	beforeEach(() => {
 		window.localStorage.removeItem('everylist:iconFavorites');
+		suppress.mockClear();
 	});
 
 	afterEach(() => {
@@ -42,6 +50,18 @@ describe('IconPicker.svelte', () => {
 		await page.getByRole('button', { name: 'Tag' }).click();
 
 		await expect.element(page.getByPlaceholder('Search icons…')).toHaveFocus();
+	});
+
+	it('suppresses native pull-to-refresh while open and releases it on close', async () => {
+		const release = vi.fn();
+		suppress.mockReturnValueOnce(release);
+		render(IconPicker, { value: 'tag', onselect: vi.fn() });
+
+		await page.getByRole('button', { name: 'Tag' }).click();
+		await expect.poll(() => suppress.mock.calls.length).toBeGreaterThanOrEqual(1);
+
+		await page.getByRole('button', { name: 'Tag' }).click();
+		await expect.poll(() => release.mock.calls.length).toBe(1);
 	});
 
 	it('seeds the default icons from a category-name hint, labeling them as such', async () => {

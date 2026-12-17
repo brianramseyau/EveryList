@@ -9,6 +9,7 @@
 	import { getFavoriteIcons, recordIconUse } from '$lib/icons/favorites';
 	import { anchorPanel } from '$lib/actions/anchor-panel';
 	import { pickerCoordinator } from '$lib/stores/picker-coordinator.svelte';
+	import { suppressPullToRefresh } from '$lib/pull-to-refresh';
 
 	let {
 		value,
@@ -88,6 +89,17 @@
 	$effect(() => {
 		if (!open) return;
 		void tick().then(() => searchInputEl?.focus());
+	});
+
+	// Suppress native pull-to-refresh for as long as the panel is open. The results
+	// scroller's own `overscroll-behavior: contain` stops the gesture chaining within
+	// the web layer, but Android's native SwipeRefreshLayout wraps the WebView and
+	// only asks whether the *page* can scroll up — a fixed panel scrolling back to
+	// its top while the page is already at the top looks identical to a real pull.
+	$effect(() => {
+		if (!open) return;
+		const releasePullToRefresh = suppressPullToRefresh();
+		return () => releasePullToRefresh();
 	});
 
 	async function togglePicker() {
