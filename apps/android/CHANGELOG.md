@@ -21,6 +21,16 @@ tag; see `foundational/PLAN_35_PHASE_NATIVE_RELEASE_STREAMS.md`). Each entry has
 `pnpm prepare-android-release android-vX.Y.Z` refuses to bump versions until this file has an
 entry for `vX.Y.Z`, so write (or update) the entry on the release branch before bumping.
 
+## v1.8.6
+
+<!-- whats-new:start -->
+Scrolling back to the top of the icon picker no longer reloads the app. The picker's own scroll area can no longer be mistaken for a pull-to-refresh gesture.
+<!-- whats-new:end -->
+
+- **Icon picker no longer reloads the app** (#302) — scrolling the picker's results back to the top while the page was already at the top could be read as a pull-to-refresh by Android's native gesture, reloading the app. Native pull-to-refresh is now suppressed for as long as the picker is open.
+
+**Upgrading:** no schema changes and no server-side migration — this build carries the updated web client (server `v1.8.4`) and fixes an Android-shell gesture. Update the Android app; it works against existing servers.
+
 ## v1.8.5
 
 <!-- whats-new:start -->
