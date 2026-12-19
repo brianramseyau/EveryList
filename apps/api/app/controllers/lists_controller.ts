@@ -112,6 +112,7 @@ export default class ListsController {
       useDeadline: payload.useDeadline,
       useSubtasks: payload.useSubtasks,
       useSubtaskAutoComplete: payload.useSubtaskAutoComplete,
+      useRowTapCheck: payload.useRowTapCheck,
       showStoreInList: payload.showStoreInList,
       showPriceInList: payload.showPriceInList,
       itemSortOrder: payload.itemSortOrder,

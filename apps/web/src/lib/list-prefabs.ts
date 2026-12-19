@@ -14,6 +14,7 @@ export interface ListFeatureValues {
 	useDeadline: boolean;
 	useSubtasks: boolean;
 	useSubtaskAutoComplete: boolean;
+	useRowTapCheck: boolean;
 }
 
 export type BooleanFeatureField = keyof ListFeatureValues;
@@ -34,7 +35,10 @@ export const DEFAULT_FEATURE_VALUES: ListFeatureValues = {
 	// spreads these values unmodified). The Todo/Chores prefab turns it on
 	// explicitly.
 	useSubtasks: false,
-	useSubtaskAutoComplete: false
+	useSubtaskAutoComplete: false,
+	// Off by default on every list, including Todo/Chores: only the checkbox
+	// checks an item off unless this list opts back into row-tap checking.
+	useRowTapCheck: false
 };
 
 export interface ListPrefab {
@@ -74,7 +78,8 @@ export const LIST_PREFABS: ListPrefab[] = [
 			showPriceInList: false,
 			useDeadline: true,
 			useSubtasks: true,
-			useSubtaskAutoComplete: false
+			useSubtaskAutoComplete: false,
+			useRowTapCheck: false
 		},
 		itemSortOrder: 'deadline',
 		showOpenItemLimit: true

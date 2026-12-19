@@ -25,7 +25,8 @@ const SHOPPING_FEATURES = {
 	showPriceInList: true,
 	useDeadline: false,
 	useSubtasks: false,
-	useSubtaskAutoComplete: false
+	useSubtaskAutoComplete: false,
+	useRowTapCheck: false
 };
 
 describe('New List +page.svelte', () => {
@@ -227,6 +228,7 @@ describe('New List +page.svelte', () => {
 			useDeadline: true,
 			useSubtasks: true,
 			useSubtaskAutoComplete: false,
+			useRowTapCheck: false,
 			itemSortOrder: 'deadline',
 			maxUncheckedItems: 5
 		});
@@ -352,8 +354,11 @@ describe('New List +page.svelte', () => {
 			.element(page.getByRole('checkbox', { name: 'Categories', exact: true }))
 			.toBeChecked();
 		await expect.element(page.getByRole('checkbox', { name: 'Deadlines' })).not.toBeChecked();
+		const rowTap = page.getByRole('checkbox', { name: /Tap row to check items off/ });
+		await expect.element(rowTap).not.toBeChecked();
 
 		await page.getByRole('checkbox', { name: 'Categories', exact: true }).click();
+		await rowTap.click();
 		await page.getByPlaceholder('List name').fill('Mixed');
 		await page.getByRole('button', { name: 'Save' }).click();
 
@@ -362,7 +367,8 @@ describe('New List +page.svelte', () => {
 			color: '#3b82f6',
 			icon: 'formatListChecks',
 			...SHOPPING_FEATURES,
-			useCategories: false
+			useCategories: false,
+			useRowTapCheck: true
 		});
 	});
 

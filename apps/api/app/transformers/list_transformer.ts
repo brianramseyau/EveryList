@@ -23,6 +23,7 @@ export default class ListTransformer extends BaseTransformer<List> {
         'useDeadline',
         'useSubtasks',
         'useSubtaskAutoComplete',
+        'useRowTapCheck',
         'showStoreInList',
         'showPriceInList',
         'itemSortOrder',

@@ -886,6 +886,33 @@
 		setExpandedSubtaskIds(listId, [...expandedItemIds]);
 	}
 
+	/** The single decision for a short tap/click on an item row (outside its
+	 *  checkbox and other controls). Open sub-tasks take priority so the tap
+	 *  reveals them; otherwise only lists that opted into row-tap checking may
+	 *  toggle the item. Checkbox-only lists do nothing here. */
+	function handleItemRowTap(item: ItemDto) {
+		if (list?.useSubtasks === true && openSubtaskCount(item) > 0) {
+			toggleSubtasksExpanded(item.id);
+			return;
+		}
+		if (list?.useRowTapCheck === true) void toggleChecked(item);
+	}
+
+	function canTapItemRow(item: ItemDto): boolean {
+		return (
+			(list?.useSubtasks === true && openSubtaskCount(item) > 0) ||
+			(!isViewer && list?.useRowTapCheck === true)
+		);
+	}
+
+	/** Desktop name click path. On coarse pointers swipeReveal.onTap handles it
+	 *  (and swipeReveal is disabled on fine pointers), so only this branch needs
+	 *  a click handler. Links and controls inside the row keep their own action. */
+	function handleItemNameClick(event: MouseEvent, item: ItemDto) {
+		if ((event.target as HTMLElement).closest('a, button, input, textarea, select, label')) return;
+		handleItemRowTap(item);
+	}
+
 	/** Completing an item collapses its sub-tasks panel back down, since there's nothing left to
 	 * act on there. Only called once the item is already marked checked in `items` (see
 	 * `toggleChecked`); loads that pick up a completion this device didn't cause itself go
@@ -1626,15 +1653,9 @@
 															})
 														);
 													},
-													// A row with open sub-tasks would just bounce off the
-													// "finish your sub-tasks first" block in toggleChecked, so a
-													// tap there opens the panel instead — the useful thing to do
-													// in that state. With no sub-tasks, or all of them already
-													// checked, tapping the row still checks the item off as before.
-													onTap: () =>
-														list?.useSubtasks === true && openSubtaskCount(item) > 0
-															? toggleSubtasksExpanded(item.id)
-															: void toggleChecked(item)
+													// Open sub-tasks open the panel; otherwise only a list
+													// with useRowTapCheck explicitly on checks the item off.
+													onTap: () => handleItemRowTap(item)
 												}}
 											>
 												{#if list?.useSubtasks === true}
@@ -1766,20 +1787,16 @@
 														</p>
 													{/if}
 												{/snippet}
-												{#if !isCoarsePointer && list?.useSubtasks === true}
-													<!-- Mouse-only convenience: keyboard/screen-reader users get the same toggle from the
-														chevron button, so this deliberately isn't a role=button (it can contain note links,
-														and nested interactive content inside a button is an a11y violation). -->
+												{#if !isCoarsePointer}
+													<!-- Mouse-only convenience: keyboard/screen-reader users get the same actions from the
+														chevron and checkbox buttons, so this deliberately isn't a role=button (it can contain
+														note links, and nested interactive content inside a button is an a11y violation). -->
 													<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 													<div
-														class="item-name flex min-w-0 flex-1 cursor-pointer flex-col"
+														class="item-name flex min-w-0 flex-1 flex-col"
+														class:cursor-pointer={canTapItemRow(item)}
 														style="touch-action: manipulation; -webkit-touch-callout: none;"
-														onclick={(event) => {
-															// A click on a note link (or any other control inside the row text)
-															// is that control's own action, not a request to toggle the panel.
-															if ((event.target as HTMLElement).closest('a, button')) return;
-															toggleSubtasksExpanded(item.id);
-														}}
+														onclick={(event) => handleItemNameClick(event, item)}
 													>
 														{@render itemNameContent()}
 													</div>

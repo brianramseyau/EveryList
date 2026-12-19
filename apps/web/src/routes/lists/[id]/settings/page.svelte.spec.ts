@@ -456,6 +456,31 @@ describe('List settings +page.svelte', () => {
 		expect(updateList).toHaveBeenCalledWith(1, { useSubtasks: true });
 	});
 
+	it('enables the default-off row-tap flag on the first click even when the field is missing', async () => {
+		vi.mocked(updateList).mockImplementation(async (_id, patch) => ({ ...list, ...patch }));
+
+		render(SettingsPage);
+		await page.getByRole('checkbox', { name: /Tap row to check items off/ }).click();
+
+		expect(updateList).toHaveBeenCalledWith(1, { useRowTapCheck: true });
+	});
+
+	it('toggles row-tap checking off once it is enabled', async () => {
+		vi.mocked(fetchList).mockResolvedValue({ ...list, useRowTapCheck: true });
+		vi.mocked(updateList).mockImplementation(async (_id, patch) => ({
+			...list,
+			useRowTapCheck: true,
+			...patch
+		}));
+
+		render(SettingsPage);
+		const rowTap = page.getByRole('checkbox', { name: /Tap row to check items off/ });
+		await expect.element(rowTap).toBeChecked();
+		await rowTap.click();
+
+		expect(updateList).toHaveBeenCalledWith(1, { useRowTapCheck: false });
+	});
+
 	it('toggles the sub-task auto-complete sub-setting on and off', async () => {
 		vi.mocked(fetchList).mockResolvedValue({ ...list, useSubtasks: true });
 		vi.mocked(updateList).mockImplementation(async (_id, patch) => ({ ...list, ...patch }));

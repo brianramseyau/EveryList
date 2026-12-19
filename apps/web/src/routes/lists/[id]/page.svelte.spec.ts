@@ -2989,8 +2989,9 @@ describe('List detail +page.svelte', () => {
 		scrollToSpy.mockRestore();
 	});
 
-	it('toggles checked on a short tap anywhere on the row on a coarse-pointer device', async () => {
+	it('toggles checked on a short tap anywhere on the row when row-tap checking is on', async () => {
 		const matchMediaSpy = mockCoarsePointer();
+		vi.mocked(fetchList).mockResolvedValue({ ...list, useRowTapCheck: true });
 		vi.mocked(fetchItems).mockResolvedValue([
 			makeItem({ id: 100, name: 'Bananas', categoryId: 10 })
 		]);
@@ -3019,6 +3020,66 @@ describe('List detail +page.svelte', () => {
 		expect(goto).not.toHaveBeenCalled();
 
 		matchMediaSpy.mockRestore();
+	});
+
+	it('does not toggle checked on a short tap anywhere on the row when row-tap checking is off', async () => {
+		const matchMediaSpy = mockCoarsePointer();
+		vi.mocked(fetchItems).mockResolvedValue([
+			makeItem({ id: 100, name: 'Bananas', categoryId: 10 })
+		]);
+		vi.mocked(updateItem).mockResolvedValue(undefined);
+
+		render(ListDetailPage);
+		const name = page.getByText('Bananas');
+		await expect.element(name).toBeInTheDocument();
+		await expect.element(page.getByRole('checkbox', { name: 'Bananas' })).not.toBeChecked();
+
+		// Dispatch on the .item-row that owns swipeReveal, not the sibling
+		// reveal panel, so the tap handler is actually exercised.
+		const row = name.element().closest('.item-row') as HTMLElement;
+		row.dispatchEvent(
+			new PointerEvent('pointerdown', { bubbles: true, pointerId: 1, clientX: 0, clientY: 0 })
+		);
+		row.dispatchEvent(
+			new PointerEvent('pointerup', { bubbles: true, pointerId: 1, clientX: 0, clientY: 0 })
+		);
+
+		await expect.element(page.getByRole('checkbox', { name: 'Bananas' })).not.toBeChecked();
+		expect(updateItem).not.toHaveBeenCalled();
+		expect(deleteItem).not.toHaveBeenCalled();
+		expect(goto).not.toHaveBeenCalled();
+		matchMediaSpy.mockRestore();
+	});
+
+	it('does not toggle checked when clicking item text on desktop while row-tap checking is off', async () => {
+		vi.mocked(fetchItems).mockResolvedValue([
+			makeItem({ id: 100, name: 'Bananas', categoryId: 10 })
+		]);
+		vi.mocked(updateItem).mockResolvedValue(undefined);
+
+		render(ListDetailPage);
+		await expect.element(page.getByText('Bananas')).toBeInTheDocument();
+
+		await page.getByText('Bananas').click();
+
+		await expect.element(page.getByRole('checkbox', { name: 'Bananas' })).not.toBeChecked();
+		expect(updateItem).not.toHaveBeenCalled();
+	});
+
+	it('checks an item off when clicking its text on desktop with row-tap checking on', async () => {
+		vi.mocked(fetchList).mockResolvedValue({ ...list, useRowTapCheck: true });
+		vi.mocked(fetchItems).mockResolvedValue([
+			makeItem({ id: 100, name: 'Bananas', categoryId: 10 })
+		]);
+		vi.mocked(updateItem).mockResolvedValue(undefined);
+
+		render(ListDetailPage);
+		await expect.element(page.getByText('Bananas')).toBeInTheDocument();
+
+		await page.getByText('Bananas').click();
+
+		await expect.element(page.getByRole('checkbox', { name: 'Bananas' })).toBeChecked();
+		expect(updateItem).toHaveBeenCalledTimes(1);
 	});
 
 	it('does not double-toggle when the tap lands directly on the checkbox on a coarse-pointer device', async () => {
@@ -4109,10 +4170,26 @@ describe('List detail +page.svelte', () => {
 			spy.mockRestore();
 		});
 
-		it('on a coarse pointer, tapping a row with no open sub-tasks still checks it off', async () => {
+		it('on a coarse pointer, tapping a row with no open sub-tasks does nothing while row-tap checking is off', async () => {
 			const spy = mockCoarsePointer();
 			vi.mocked(updateItem).mockResolvedValue(undefined);
 			renderWithSubtasks([itemWithSubtasks({ subItems: [makeSubItem(1, 'Book venue', true)] })]);
+			await expect.element(page.getByText('Plan party')).toBeInTheDocument();
+
+			await tapRow('Plan party');
+			await new Promise((resolve) => setTimeout(resolve, 20));
+
+			expect(updateItem).not.toHaveBeenCalled();
+			expect(window.localStorage.getItem('everylist:expandedSubtasks:1')).toBeNull();
+			spy.mockRestore();
+		});
+
+		it('on a coarse pointer, checks the item off when row-tap checking is on and no sub-tasks are open', async () => {
+			const spy = mockCoarsePointer();
+			vi.mocked(updateItem).mockResolvedValue(undefined);
+			renderWithSubtasks([itemWithSubtasks({ subItems: [makeSubItem(1, 'Book venue', true)] })], {
+				useRowTapCheck: true
+			});
 			await expect.element(page.getByText('Plan party')).toBeInTheDocument();
 
 			await tapRow('Plan party');
@@ -4121,10 +4198,13 @@ describe('List detail +page.svelte', () => {
 			spy.mockRestore();
 		});
 
-		it('on a coarse pointer, tapping a row on a list without sub-tasks checks it off', async () => {
+		it('checks a row off without sub-tasks only when row-tap checking is on', async () => {
 			const spy = mockCoarsePointer();
 			vi.mocked(updateItem).mockResolvedValue(undefined);
-			renderWithSubtasks([itemWithSubtasks()], { useSubtasks: false });
+			renderWithSubtasks([itemWithSubtasks()], {
+				useSubtasks: false,
+				useRowTapCheck: true
+			});
 			await expect.element(page.getByText('Plan party')).toBeInTheDocument();
 
 			await tapRow('Plan party');

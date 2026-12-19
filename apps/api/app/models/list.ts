@@ -64,6 +64,12 @@ export default class List extends ListSchema {
   @column({ consume: (value: unknown) => Boolean(value), prepare: (value: boolean) => value })
   declare useSubtaskAutoComplete: boolean
 
+  // Defaults to false server-side — tapping the whole row to check off is an
+  // opt-in shortcut; unchecked rows are checkbox-only unless this is true.
+  // Missing/undefined reads as OFF everywhere on the frontend (`=== true`).
+  @column({ consume: (value: unknown) => Boolean(value), prepare: (value: boolean) => value })
+  declare useRowTapCheck: boolean
+
   @belongsTo(() => User, { foreignKey: 'ownerId' })
   declare owner: BelongsTo<typeof User>
 

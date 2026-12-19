@@ -23,7 +23,8 @@ export interface SwipeRevealParams {
 	/** Fired on a plain tap — pointerup with no directional movement, released
 	 * inside TAP_MAX_DURATION_MS. Not fired for a tap that started on a
 	 * `[data-reorder-ignore]` element (the checkbox, desktop edit/delete
-	 * controls), since those already handle their own tap/click. */
+	 * controls) or another interactive element such as a note link or button,
+	 * since those already handle their own tap/click. */
 	onTap?: () => void;
 }
 
@@ -62,7 +63,12 @@ export function swipeReveal(node: HTMLElement, params: SwipeRevealParams) {
 		if (event.pointerType === 'mouse' && event.button !== 0) return;
 		// Elements with their own tap behavior opt out here, so a release on
 		// them doesn't also fire onTap on top of their own handler.
-		if ((event.target as HTMLElement).closest('[data-reorder-ignore]')) return;
+		if (
+			(event.target as HTMLElement).closest(
+				'[data-reorder-ignore], a, button, input, textarea, select, label'
+			)
+		)
+			return;
 		pointerId = event.pointerId;
 		startX = event.clientX;
 		startY = event.clientY;

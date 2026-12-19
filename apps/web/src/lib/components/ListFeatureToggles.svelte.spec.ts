@@ -17,6 +17,11 @@ describe('ListFeatureToggles.svelte', () => {
 		await expect.element(page.getByRole('checkbox', { name: 'Quantity' })).toBeChecked();
 		await expect.element(page.getByRole('checkbox', { name: 'Price', exact: true })).toBeChecked();
 		await expect.element(page.getByRole('checkbox', { name: 'Deadlines' })).not.toBeChecked();
+		const rowTap = page.getByRole('checkbox', { name: /Tap row to check items off/ });
+		await expect.element(rowTap).not.toBeChecked();
+		await expect
+			.element(page.getByText('When off, only the checkbox checks items off.'))
+			.toBeInTheDocument();
 	});
 
 	it('calls onToggle with the field name when a top-level toggle is clicked', async () => {
@@ -26,6 +31,15 @@ describe('ListFeatureToggles.svelte', () => {
 		await page.getByRole('checkbox', { name: 'Stores' }).click();
 
 		expect(onToggle).toHaveBeenCalledWith('useShops');
+	});
+
+	it('reports row-tap toggle clicks', async () => {
+		const onToggle = vi.fn();
+		render(ListFeatureToggles, { values: DEFAULT_FEATURE_VALUES, onToggle });
+
+		await page.getByRole('checkbox', { name: /Tap row to check items off/ }).click();
+
+		expect(onToggle).toHaveBeenCalledWith('useRowTapCheck');
 	});
 
 	it('shows the sub-task auto-complete sub-toggle only while Sub-tasks is on, and reports clicks', async () => {

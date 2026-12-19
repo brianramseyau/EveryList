@@ -45,6 +45,11 @@ export interface ListDto {
    *  doesn't silently kick in for existing lists. Gate reads with
    *  `useSubtaskAutoComplete === true`. */
   useSubtaskAutoComplete?: boolean
+  /** Whether a short tap anywhere on an item row checks it off. Defaults to
+   *  `false` server-side — like useDeadline above, missing/undefined is OFF
+   *  (`=== true`), so items are checkbox-only unless this is explicitly on.
+   *  See PLAN_39_PHASE_CHECKBOX_ONLY_DEFAULT.md. */
+  useRowTapCheck?: boolean
   /** Display-only, independent of useShops/usePrice — same "missing = true" convention. */
   showStoreInList?: boolean
   showPriceInList?: boolean

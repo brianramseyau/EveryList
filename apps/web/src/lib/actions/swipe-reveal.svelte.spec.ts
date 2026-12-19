@@ -322,6 +322,19 @@ describe('swipeReveal', () => {
 		expect(onCommitLeft).not.toHaveBeenCalled();
 	});
 
+	it('does not treat a tap on a note link inside the row as a row tap', () => {
+		const onTap = vi.fn();
+		const link = document.createElement('a');
+		link.href = '#note';
+		node.append(link);
+		swipeReveal(node, { onCommitRight: vi.fn(), onCommitLeft: vi.fn(), onTap });
+
+		firePointer(link, 'pointerdown', { clientX: 0, clientY: 0 });
+		firePointer(link, 'pointerup', { clientX: 0, clientY: 0 });
+
+		expect(onTap).not.toHaveBeenCalled();
+	});
+
 	it('removes its listeners on destroy', () => {
 		const onCommitRight = vi.fn();
 		const onCommitLeft = vi.fn();

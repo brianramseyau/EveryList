@@ -97,6 +97,7 @@
 			useDeadline: boolean;
 			useSubtasks: boolean;
 			useSubtaskAutoComplete: boolean;
+			useRowTapCheck: boolean;
 			showStoreInList: boolean;
 			showPriceInList: boolean;
 			itemSortOrder: 'ranked' | 'alphabetical' | 'deadline';
@@ -187,7 +188,7 @@
 
 	type ToggleFeatureField = Exclude<
 		BooleanFeatureField,
-		'useDeadline' | 'useSubtasks' | 'useSubtaskAutoComplete'
+		'useDeadline' | 'useSubtasks' | 'useSubtaskAutoComplete' | 'useRowTapCheck'
 	>;
 
 	// Every feature toggle above defaults to `true` server-side — `!== false` is
@@ -226,6 +227,11 @@
 		await onupdate({ useSubtaskAutoComplete: current.useSubtaskAutoComplete !== true });
 	}
 
+	// Default-OFF like useDeadline/useSubtasks above — a missing field means off.
+	async function toggleRowTapCheck(current: ListDto) {
+		await onupdate({ useRowTapCheck: current.useRowTapCheck !== true });
+	}
+
 	// Turning this off makes the server permanently delete everything it's
 	// learned for this list (see lists_controller.ts), so unlike the other
 	// feature toggles above, turning it off goes through a confirm step;
@@ -237,6 +243,8 @@
 			void toggleSubtasks(list!);
 		} else if (field === 'useSubtaskAutoComplete') {
 			void toggleSubtaskAutoComplete(list!);
+		} else if (field === 'useRowTapCheck') {
+			void toggleRowTapCheck(list!);
 		} else {
 			void toggleFeature(field, list!);
 		}
@@ -395,7 +403,8 @@
 					showPriceInList: list.showPriceInList !== false,
 					useDeadline: list.useDeadline === true,
 					useSubtasks: list.useSubtasks === true,
-					useSubtaskAutoComplete: list.useSubtaskAutoComplete === true
+					useSubtaskAutoComplete: list.useSubtaskAutoComplete === true,
+					useRowTapCheck: list.useRowTapCheck === true
 				}}
 				onToggle={handleToggle}
 				{confirmingCategoryLearningOff}

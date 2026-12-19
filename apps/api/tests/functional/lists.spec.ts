@@ -59,6 +59,15 @@ test.group('Lists CRUD', (group) => {
     assert.isTrue(shopping?.useRecent)
     assert.isTrue(shopping?.useQuantity)
     assert.isTrue(shopping?.usePrice)
+    assert.isFalse(todos?.useRowTapCheck)
+    assert.isFalse(shopping?.useRowTapCheck)
+
+    const todosItems = await client
+      .get(`/api/v1/lists/${todos!.id}/items`)
+      .header('Authorization', `Bearer ${token}`)
+    todosItems.assertStatus(200)
+    const starterItems = bodyData<{ name: string }[]>(todosItems)
+    assert.equal(starterItems[0]?.name, 'Tap the checkbox to cross this off')
   })
 
   test('creates, lists, updates, and soft-deletes a list', async ({ client, assert }) => {
@@ -839,5 +848,55 @@ test.group('List sub-task flags (PLAN_29_PHASE_SUBTASKS.md)', (group) => {
       .json({ useSubtasks: false })
     disable.assertStatus(200)
     assert.isFalse(bodyData<ListDto>(disable).useSubtasks)
+  })
+})
+
+test.group('List row-tap flag (PLAN_39_PHASE_CHECKBOX_ONLY_DEFAULT.md)', (group) => {
+  group.each.setup(() => testUtils.db().wrapInGlobalTransaction())
+
+  test('useRowTapCheck defaults to false and persists enable/disable updates', async ({
+    client,
+    assert,
+  }) => {
+    const token = await signupAndGetToken(client)
+
+    const create = await client
+      .post('/api/v1/lists')
+      .header('Authorization', `Bearer ${token}`)
+      .json({ name: 'Checkbox only by default' })
+    create.assertStatus(200)
+    const list = bodyData<ListDto>(create)
+    assert.isFalse(list.useRowTapCheck)
+
+    const enable = await client
+      .patch(`/api/v1/lists/${list.id}`)
+      .header('Authorization', `Bearer ${token}`)
+      .json({ useRowTapCheck: true })
+    enable.assertStatus(200)
+    assert.isTrue(bodyData<ListDto>(enable).useRowTapCheck)
+
+    const fetched = await client
+      .get(`/api/v1/lists/${list.id}`)
+      .header('Authorization', `Bearer ${token}`)
+    fetched.assertStatus(200)
+    assert.isTrue(bodyData<ListDto>(fetched).useRowTapCheck)
+
+    const disable = await client
+      .patch(`/api/v1/lists/${list.id}`)
+      .header('Authorization', `Bearer ${token}`)
+      .json({ useRowTapCheck: false })
+    disable.assertStatus(200)
+    assert.isFalse(bodyData<ListDto>(disable).useRowTapCheck)
+  })
+
+  test('persists an explicit true at create time', async ({ client, assert }) => {
+    const token = await signupAndGetToken(client)
+
+    const create = await client
+      .post('/api/v1/lists')
+      .header('Authorization', `Bearer ${token}`)
+      .json({ name: 'Row taps on', useRowTapCheck: true })
+    create.assertStatus(200)
+    assert.isTrue(bodyData<ListDto>(create).useRowTapCheck)
   })
 })

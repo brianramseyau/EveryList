@@ -315,7 +315,7 @@ export class ListStoreSchema extends BaseModel {
 }
 
 export class ListSchema extends BaseModel {
-  static $columns = ['archived', 'badgeExcluded', 'color', 'createdAt', 'deletedAt', 'folderId', 'icon', 'id', 'insertPosition', 'itemSortOrder', 'maxUncheckedItems', 'name', 'ownerId', 'passcodeHash', 'showPriceInList', 'showStoreInList', 'updatedAt', 'useCategories', 'useCategoryLearning', 'useDeadline', 'useFavorites', 'usePrice', 'useQuantity', 'useRecent', 'useShops', 'useSubtaskAutoComplete', 'useSubtasks', 'version'] as const
+  static $columns = ['archived', 'badgeExcluded', 'color', 'createdAt', 'deletedAt', 'folderId', 'icon', 'id', 'insertPosition', 'itemSortOrder', 'maxUncheckedItems', 'name', 'ownerId', 'passcodeHash', 'showPriceInList', 'showStoreInList', 'updatedAt', 'useCategories', 'useCategoryLearning', 'useDeadline', 'useFavorites', 'usePrice', 'useQuantity', 'useRecent', 'useRowTapCheck', 'useShops', 'useSubtaskAutoComplete', 'useSubtasks', 'version'] as const
   $columns = ListSchema.$columns
   @column()
   declare archived: boolean
@@ -365,6 +365,8 @@ export class ListSchema extends BaseModel {
   declare useQuantity: boolean
   @column()
   declare useRecent: boolean
+  @column()
+  declare useRowTapCheck: boolean
   @column()
   declare useShops: boolean
   @column()
