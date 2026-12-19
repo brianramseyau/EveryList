@@ -122,16 +122,18 @@
 		</Toggle>
 	{/if}
 
-	<div class="flex flex-col gap-1">
+	<div
+		class="flex flex-col gap-1 rounded-lg border border-gray-200 px-3 py-3 text-gray-700 dark:border-gray-700 dark:text-gray-200"
+	>
 		<Toggle
 			checked={values.useRowTapCheck}
 			onchange={() => onToggle('useRowTapCheck')}
-			class={ROW_CLASS}
+			class="w-full flex-row-reverse items-center justify-between"
 			aria-describedby={rowTapHelpId}
 		>
 			Tap row to check items off
 		</Toggle>
-		<p id={rowTapHelpId} class="px-3 text-xs text-gray-500 dark:text-gray-400">
+		<p id={rowTapHelpId} class="text-xs text-gray-500 dark:text-gray-400">
 			When off, only the checkbox checks items off.
 		</p>
 	</div>
