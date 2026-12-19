@@ -101,12 +101,14 @@ small adapter; the response to resume is identical on PWA and native.
 ### Lifecycle consumers
 
 - **`realtime.ts`** — removes the Capacitor-specific listener. Every platform resubscribes on
-  `onAppResume`. One coalesced reconnect task spans removal and replacement across resumes: a
-  second resume while the old delete is still pending joins it instead of issuing a competing
-  delete, while each resume still waits at most 2s. Removal completes before lookup; if delete
-  resolved without removing the cached subscription (lost response / non-OK), the cached object is
-  re-subscribed with `forceCreate()` rather than the no-op `create()`. Failures are swallowed, and
-  unsubscribing removes the lifecycle listener and cleans up a late socket.
+  `onAppResume`. Pending removals are tracked per channel across reconnects, disposal and remount:
+  only one delete runs per channel, a remount waits for a pending removal before creating its
+  subscription, and each resume still waits at most 2s. Replacement opens only after removal
+  settles; if delete resolved without removing the cached subscription (lost response / non-OK),
+  the cached object is re-subscribed with `forceCreate()`. A late reconnect that finishes after
+  the 2s wait signals the page for one follow-up refresh (never when it was ready before the first
+  snapshot). Failures are swallowed, and unsubscribing removes the lifecycle listener and cleans
+  up a late socket.
 - **`offline/flush.ts`** — `startFlushLoop` registers an `onAppResume` listener that resets backoff
   and attempts a drain; `resetFlushLoopForTesting` removes it.
 - **`offline/connectivity.svelte.ts`** — pings on resume; adds `onServerReachable(listener)` fired
@@ -129,7 +131,14 @@ small adapter; the response to resume is identical on PWA and native.
 - `loadAll` is latest-trigger-wins with an AbortController and 8s deadline. A new load aborts the
   previous one and bumps the generation; stale responses/rejections are discarded before applying
   state or touching the retry flag. Leaving the page aborts the active load. Initial mount may use
-  cache fallback (`fresh: false`); all post-mount refreshes use fresh reads.
+  cache fallback (`fresh: false`); all post-mount refreshes use fresh reads. A rejected first-paint
+  cache read is treated as a cache miss and still continues to the network.
+- Refreshed list/category/item/store data is committed as soon as it arrives; store settings and
+  aisle order are applied separately under a selection revision so a shopper's newer store choice
+  (or a check-off during that wait) cannot be overwritten. A remembered store no longer attached
+  to the list behaves as no store selected and skips its aisle-order request. Silent refresh
+  failures still show the error when no list is visible. Scroll restoration waits for the first
+  usable snapshot and is discarded on teardown.
 - On initial launch while offline, the page still paints from cache and marks itself as needing a
   fresh refresh; the first successful ping or next resume reconciles it.
 

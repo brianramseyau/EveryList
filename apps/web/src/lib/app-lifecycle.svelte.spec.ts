@@ -117,8 +117,13 @@ describe('app-lifecycle', () => {
 		const gate = new Promise<void>((resolve) => {
 			release = resolve;
 		});
+		let signalListenerStarted!: () => void;
+		const listenerStarted = new Promise<void>((resolve) => {
+			signalListenerStarted = resolve;
+		});
 		onAppResume(async () => {
 			order.push('first-start');
+			signalListenerStarted();
 			await gate;
 			order.push('first-end');
 		});
@@ -128,7 +133,7 @@ describe('app-lifecycle', () => {
 
 		setHidden(true);
 		setHidden(false);
-		await Promise.resolve();
+		await listenerStarted;
 		expect(order).toEqual(['first-start']);
 		release();
 		await flushAppLifecycleForTesting();

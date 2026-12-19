@@ -83,39 +83,71 @@ function getClient(): Transmit | null {
  * from scratch is registered with `onAppResume` before the list page's own resume listener, so
  * lifecycle dispatch finishes the resubscribe before the page fetches its snapshot.
  */
+type ChannelSubscription = ReturnType<Transmit['subscription']>;
+
+/** In-flight deletions per Transmit channel, shared across reconnects, disposal and remounts.
+ * Transmit caches subscriptions by channel key and its delete removes that key when it settles;
+ * creating a replacement subscription for the same channel while a removal is still pending lets
+ * the late removal evict the replacement, silently stopping live delivery. */
+const pendingRemovals = new Map<string, Promise<void>>();
+
+function deleteSubscription(channel: string, target: ChannelSubscription): Promise<void> {
+	const existing = pendingRemovals.get(channel);
+	if (existing) return existing;
+	const removal = target
+		.delete()
+		.catch(() => {})
+		.finally(() => {
+			pendingRemovals.delete(channel);
+		});
+	pendingRemovals.set(channel, removal);
+	return removal;
+}
+
 export function subscribeToList(
 	listId: number,
-	onEvent: (event: SyncEventDto) => void
+	onEvent: (event: SyncEventDto) => void,
+	onLateReconnect?: () => void
 ): () => void {
 	const client = getClient();
 	if (!client) return () => {};
 	const transmit = client;
+	const channel = `list/${listId}`;
 
 	let disposed = false;
 	let reconnectTask: Promise<void> | null = null;
-	let subscription = transmit.subscription(`list/${listId}`);
-	let offMessage = subscription.onMessage<SyncEventDto>(onEvent);
-	subscription.create().catch(() => {
-		// Connection/auth failures degrade to "no live updates" rather than a
-		// thrown error — the list still works from its last fetched state.
-	});
+	let waitingForLateReconnect: Promise<void> | null = null;
+	let subscription: ChannelSubscription | null = null;
+	let offMessage: (() => void) | null = null;
 
-	function trackConnected(
-		target: ReturnType<Transmit['subscription']>,
-		connected: Promise<void>
-	): Promise<void> {
+	function attach(target: ChannelSubscription) {
+		subscription = target;
+		offMessage = target.onMessage<SyncEventDto>(onEvent);
+	}
+
+	function trackConnected(target: ChannelSubscription, connected: Promise<void>): Promise<void> {
 		// Clean up the socket if the page unsubscribes after create() eventually completes —
 		// including after the bounded wait has already let the refresh continue.
 		void connected.finally(() => {
-			if (disposed) target.delete().catch(() => {});
+			if (disposed) void deleteSubscription(channel, target);
 		});
 		return connected;
 	}
 
+	function openInitial(): Promise<void> {
+		const target = transmit.subscription(channel);
+		attach(target);
+		// A cached subscription left behind by an earlier mount whose delete did not take effect
+		// is already "created", so create() would no-op; force a real subscribe request for it.
+		const connected = target.isCreated
+			? target.forceCreate().catch(() => {})
+			: target.create().catch(() => {});
+		return trackConnected(target, connected);
+	}
+
 	function openReplacement(): Promise<void> {
-		const next = transmit.subscription(`list/${listId}`);
-		subscription = next;
-		offMessage = next.onMessage<SyncEventDto>(onEvent);
+		const next = transmit.subscription(channel);
+		attach(next);
 		// create() catches its own HTTP errors and resolves without connecting; the catch here
 		// covers a rejected mock/native client and still lets the page's fresh read proceed.
 		return trackConnected(
@@ -124,8 +156,8 @@ export function subscribeToList(
 		);
 	}
 
-	function resubscribeCached(current: ReturnType<Transmit['subscription']>): Promise<void> {
-		offMessage = current.onMessage<SyncEventDto>(onEvent);
+	function resubscribeCached(current: ChannelSubscription): Promise<void> {
+		attach(current);
 		// delete() can resolve without marking the subscription deleted (lost response after the
 		// server processed the unsubscribe, or a non-OK reply). Transmit keeps that object cached
 		// for the channel and create() no-ops on it, so force a fresh subscribe request instead.
@@ -135,6 +167,17 @@ export function subscribeToList(
 		);
 	}
 
+	// If a previous mount's removal is still pending, wait for it before creating this channel's
+	// subscription; otherwise the old delete would evict the new entry when it settles.
+	const pendingRemoval = pendingRemovals.get(channel);
+	if (pendingRemoval) {
+		void pendingRemoval.then(() => {
+			if (!disposed) void openInitial();
+		});
+	} else {
+		void openInitial();
+	}
+
 	function runReconnect(): Promise<void> {
 		// Coalesce the whole removal→replacement sequence across resumes: a second resume while
 		// an earlier delete is still pending must not start another delete (the late completion
@@ -142,8 +185,15 @@ export function subscribeToList(
 		if (reconnectTask) return reconnectTask;
 		const old = subscription;
 		const task = (async () => {
-			offMessage();
-			await old.delete().catch(() => {});
+			if (!old) {
+				// Initial subscription is waiting behind a previous removal; it opens itself once
+				// that settles, so this reconnect only needs to wait for the same boundary.
+				await pendingRemovals.get(channel);
+				return;
+			}
+			offMessage?.();
+			offMessage = null;
+			await deleteSubscription(channel, old);
 			if (disposed) return;
 			// Transmit caches a channel's subscription until its delete request succeeds, so the
 			// replacement must not be looked up before removal settles. Check isDeleted: a delete
@@ -163,7 +213,15 @@ export function subscribeToList(
 		// Each resume waits at most the deadline, but the shared task keeps running in the
 		// background so the next resume joins it instead of starting a competing deletion.
 		const deadline = Date.now() + RECONNECT_WAIT_MS;
-		await settlesBefore(runReconnect(), deadline);
+		const task = runReconnect();
+		const settled = await settlesBefore(task, deadline);
+		if (!settled && waitingForLateReconnect !== task) {
+			waitingForLateReconnect = task;
+			void task.then(() => {
+				waitingForLateReconnect = null;
+				if (!disposed) onLateReconnect?.();
+			});
+		}
 	}
 
 	const offResume = onAppResume(reconnect);
@@ -171,8 +229,10 @@ export function subscribeToList(
 	return () => {
 		disposed = true;
 		offResume();
-		offMessage();
-		subscription.delete().catch(() => {});
+		offMessage?.();
+		offMessage = null;
+		if (subscription) void deleteSubscription(channel, subscription);
+		subscription = null;
 	};
 }
 
@@ -180,4 +240,5 @@ export function subscribeToList(
 export function resetRealtimeClientForTesting(): void {
 	client?.close();
 	client = null;
+	pendingRemovals.clear();
 }

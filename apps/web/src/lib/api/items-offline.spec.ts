@@ -942,6 +942,42 @@ describe('fetchItems (cache hydration)', () => {
 		]);
 	});
 
+	it('keeps the dirty parent merge when the sub-task merge read fails', async () => {
+		const db = getDb()!;
+		await db.items.put({
+			id: 8,
+			listId: 1,
+			name: 'Milk',
+			quantity: null,
+			notes: null,
+			categoryId: null,
+			storeId: null,
+			price: null,
+			deadline: null,
+			checked: true,
+			checkedAt: '2026-08-17T00:00:00.000Z',
+			sortOrder: 0,
+			createdBy: 1,
+			createdAt: '2026-08-01T00:00:00.000Z',
+			updatedAt: null,
+			deletedAt: null,
+			version: 7,
+			_dirty: true
+		});
+		vi.spyOn(db.subItems, 'filter').mockImplementationOnce(() => {
+			throw new Error('sub-task read failed');
+		});
+		vi.mocked(apiGet).mockResolvedValue([
+			{ id: 8, listId: 1, name: 'Milk', checked: false, sortOrder: 0, version: 7 }
+		]);
+
+		const result = await fetchItems(1, { fresh: true });
+
+		expect(result).toEqual([
+			expect.objectContaining({ id: 8, listId: 1, name: 'Milk', checked: true, version: 7 })
+		]);
+	});
+
 	it('rethrows an ApiError without falling back to cache', async () => {
 		await getDb()!.items.put({
 			id: 8,

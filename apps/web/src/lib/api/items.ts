@@ -134,6 +134,8 @@ export async function fetchItems(listId: number, options: ReadOptions = {}): Pro
 				// Sort the merged set: an offline-created row on an add-to-top list carries a sortOrder
 				// below its siblings, and the temp-id row is otherwise appended after the server's rows.
 				const merged = [...byId.values()].sort((a, b) => a.sortOrder - b.sortOrder);
+				// Keep the parent merge even if the optional sub-task read/merge below fails.
+				result = merged;
 				result = await mergeDirtySubItems(db, merged);
 			});
 			return result;
