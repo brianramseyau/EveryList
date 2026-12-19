@@ -21,6 +21,16 @@ tag; see `foundational/PLAN_35_PHASE_NATIVE_RELEASE_STREAMS.md`). Each entry has
 `pnpm prepare-android-release android-vX.Y.Z` refuses to bump versions until this file has an
 entry for `vX.Y.Z`, so write (or update) the entry on the release branch before bumping.
 
+## v1.8.7
+
+<!-- whats-new:start -->
+Item rows no longer check items off by default — only the checkbox does. To bring back tapping the whole row, open the list's settings and turn on "Tap row to check items off".
+<!-- whats-new:end -->
+
+- **Item rows are checkbox-only by default** (#304) — tapping an item row no longer checks or unchecks it unless the list has **Tap row to check items off** enabled in its settings. Existing lists switch to checkbox-only too; the setting is off by default on every list and can be turned on per list. Tapping a row with open sub-tasks still expands the sub-task panel first.
+
+**Upgrading:** this build carries the updated web client. The checkbox-only default works against existing servers; the per-list opt-in needs the server release containing #304 (with the new `use_row_tap_check` column/migration). No Android-side schema change.
+
 ## v1.8.6
 
 <!-- whats-new:start -->
