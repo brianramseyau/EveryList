@@ -903,17 +903,37 @@ describe('fetchItems (cache hydration)', () => {
 		expect(vi.mocked(apiGet)).toHaveBeenLastCalledWith('/api/v1/lists/1/items', { fresh: true });
 	});
 
-	it('returns the live server rows even when optional Dexie caching fails', async () => {
+	it('keeps a dirty local edit merged even when optional Dexie caching fails', async () => {
 		const db = getDb()!;
+		await db.items.put({
+			id: 8,
+			listId: 1,
+			name: 'Milk',
+			quantity: null,
+			notes: null,
+			categoryId: null,
+			storeId: null,
+			price: null,
+			deadline: null,
+			checked: true,
+			checkedAt: '2026-08-17T00:00:00.000Z',
+			sortOrder: 0,
+			createdBy: 1,
+			createdAt: '2026-08-01T00:00:00.000Z',
+			updatedAt: null,
+			deletedAt: null,
+			version: 7,
+			_dirty: true
+		});
 		vi.spyOn(db.items, 'bulkPut').mockRejectedValueOnce(new Error('quota exceeded'));
 		vi.mocked(apiGet).mockResolvedValue([
-			{ id: 9, listId: 1, name: 'Bread', sortOrder: 1, version: 2 }
+			{ id: 8, listId: 1, name: 'Milk', checked: false, sortOrder: 0, version: 7 }
 		]);
 
 		const result = await fetchItems(1, { fresh: true });
 
 		expect(result).toEqual([
-			expect.objectContaining({ id: 9, listId: 1, name: 'Bread', version: 2 })
+			expect.objectContaining({ id: 8, listId: 1, name: 'Milk', checked: true, version: 7 })
 		]);
 	});
 

@@ -82,7 +82,6 @@ export async function fetchItems(listId: number, options: ReadOptions = {}): Pro
 			// `version` to send as `expectedVersion` — without this the row is never cached and
 			// an offline toggle enqueues `expectedVersion: 0`, guaranteeing a spurious 409 on sync
 			// (see PLAN_14_PHASE_SYNC_STATUS_OBSERVABILITY.md's sync-status page and apps/api's `reportVersionConflict`).
-			let result = items;
 			await persistCache(async () => {
 				const db = getDb();
 				if (!db) return;
@@ -108,7 +107,15 @@ export async function fetchItems(listId: number, options: ReadOptions = {}): Pro
 					);
 					if (subItemsToPut.length > 0) await db.subItems.bulkPut(subItemsToPut);
 				}
+			});
 
+			// Merge local optimistic edits separately from the optional cache writes above: a failed
+			// write must not skip the merge when Dexie reads still work, or pending local edits would
+			// vanish from the returned list until their mutation flushes.
+			let result = items;
+			await persistCache(async () => {
+				const db = getDb();
+				if (!db) return;
 				// Merge local optimistic edits into the result so they survive a re-fetch (e.g. navigating
 				// back to the list while still offline, where the network/cache response predates the edit).
 				// A dirty local row overrides the server's copy, a locally-created (temp-id) row is added,
