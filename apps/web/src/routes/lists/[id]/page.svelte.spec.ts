@@ -3023,6 +3023,7 @@ describe('List detail +page.svelte', () => {
 	});
 
 	it('does not toggle checked on a short tap anywhere on the row when row-tap checking is off', async () => {
+		const matchMediaSpy = mockCoarsePointer();
 		vi.mocked(fetchItems).mockResolvedValue([
 			makeItem({ id: 100, name: 'Bananas', categoryId: 10 })
 		]);
@@ -3033,7 +3034,9 @@ describe('List detail +page.svelte', () => {
 		await expect.element(name).toBeInTheDocument();
 		await expect.element(page.getByRole('checkbox', { name: 'Bananas' })).not.toBeChecked();
 
-		const row = name.element().closest('li')!.querySelector(':scope > div') as HTMLElement;
+		// Dispatch on the .item-row that owns swipeReveal, not the sibling
+		// reveal panel, so the tap handler is actually exercised.
+		const row = name.element().closest('.item-row') as HTMLElement;
 		row.dispatchEvent(
 			new PointerEvent('pointerdown', { bubbles: true, pointerId: 1, clientX: 0, clientY: 0 })
 		);
@@ -3045,6 +3048,7 @@ describe('List detail +page.svelte', () => {
 		expect(updateItem).not.toHaveBeenCalled();
 		expect(deleteItem).not.toHaveBeenCalled();
 		expect(goto).not.toHaveBeenCalled();
+		matchMediaSpy.mockRestore();
 	});
 
 	it('does not toggle checked when clicking item text on desktop while row-tap checking is off', async () => {
