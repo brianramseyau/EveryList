@@ -80,6 +80,17 @@ export const workboxOptions = {
 							const contentType = response.headers.get('content-type') ?? '';
 							return contentType.includes('application/json') ? response : null;
 						}
+					},
+					{
+						// Foreground reconciliation reads carry this header (api/client.ts's
+						// FRESH_READ_HEADER): never answer one from the cache, so a failed catch-up
+						// cannot masquerade as fresh data. They still go through NetworkFirst's
+						// fetchAndCachePut on success, keeping api-get-cache in step with the newer
+						// server snapshot the fresh read also wrote to Dexie — otherwise a later
+						// offline revisit could let the older SW-cached response overwrite it.
+						/** @param {{ request: Request; cachedResponse?: Response }} args */
+						cachedResponseWillBeUsed: async ({ request, cachedResponse }) =>
+							request.headers.get('x-everylist-fresh') === '1' ? undefined : cachedResponse
 					}
 				]
 			}

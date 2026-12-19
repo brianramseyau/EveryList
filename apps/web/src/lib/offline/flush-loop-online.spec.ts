@@ -18,6 +18,14 @@ vi.mock('$lib/api/client', async (importOriginal) => {
 	return { ...actual, apiPost: vi.fn(), apiPatch: vi.fn(), apiDelete: vi.fn() };
 });
 
+let resumeListener: (() => void | Promise<void>) | null = null;
+vi.mock('$lib/app-lifecycle', () => ({
+	onAppResume: vi.fn((listener: () => void | Promise<void>) => {
+		resumeListener = listener;
+		return vi.fn();
+	})
+}));
+
 const { apiPatch } = await import('$lib/api/client');
 const { pendingMutations, dequeueMutation } = await import('./sync-queue');
 const { startFlushLoop, resetFlushLoopForTesting, onFlushOutcome } = await import('./flush');
@@ -57,6 +65,7 @@ beforeEach(() => {
 	setOnline(true);
 	fakeServiceWorker(async () => {});
 	vi.mocked(dequeueMutation).mockResolvedValue(undefined);
+	resumeListener = null;
 });
 
 afterEach(() => {
@@ -175,6 +184,26 @@ describe('startFlushLoop with a window', () => {
 		expect(apiPatch).toHaveBeenCalledTimes(1);
 
 		window.dispatchEvent(new Event('online'));
+		await vi.advanceTimersByTimeAsync(0);
+
+		expect(apiPatch).toHaveBeenCalledTimes(2);
+	});
+
+	it('re-attempts a flush on the shared app resume signal', async () => {
+		vi.mocked(apiPatch).mockResolvedValue({ id: 1 });
+		vi.mocked(pendingMutations)
+			.mockResolvedValueOnce([MUTATION])
+			.mockResolvedValueOnce([MUTATION])
+			.mockResolvedValueOnce([])
+			.mockResolvedValueOnce([MUTATION])
+			.mockResolvedValueOnce([MUTATION])
+			.mockResolvedValue([]);
+
+		startFlushLoop();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(apiPatch).toHaveBeenCalledTimes(1);
+
+		resumeListener?.();
 		await vi.advanceTimersByTimeAsync(0);
 
 		expect(apiPatch).toHaveBeenCalledTimes(2);

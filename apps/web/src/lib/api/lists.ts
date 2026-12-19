@@ -1,7 +1,7 @@
 import type { ListDto } from '@everylist/shared';
 import { apiDelete, apiGet, apiPatch, apiPost } from './client';
 import { getDb } from '$lib/offline/db';
-import { withCacheFallback } from './cache-fallback';
+import { readJson, withCacheFallback, type ReadOptions } from './cache-fallback';
 
 /** Every cached list, in the same order `fetchLists` returns — see `getCachedItems` in items.ts
  * for why an instant, network-free read is safe to paint from directly. */
@@ -41,10 +41,10 @@ export async function getCachedList(id: number): Promise<ListDto | undefined> {
 	return getDb()?.lists.get(id);
 }
 
-export function fetchList(id: number): Promise<ListDto> {
+export function fetchList(id: number, options: ReadOptions = {}): Promise<ListDto> {
 	return withCacheFallback(
 		async () => {
-			const list = await apiGet<ListDto>(`/api/v1/lists/${id}`);
+			const list = await readJson<ListDto>(`/api/v1/lists/${id}`, options);
 			const db = getDb();
 			if (db) {
 				// Preserve this row's cached fetchLists-derived position — a single-row re-put
@@ -54,7 +54,8 @@ export function fetchList(id: number): Promise<ListDto> {
 			}
 			return list;
 		},
-		() => getCachedList(id)
+		() => getCachedList(id),
+		options
 	);
 }
 

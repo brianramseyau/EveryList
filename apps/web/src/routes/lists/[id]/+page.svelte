@@ -27,6 +27,8 @@
 	import { isSelfMutation } from '$lib/offline/self-mutations';
 	import { hasPendingCreateForList } from '$lib/offline/sync-queue';
 	import { ApiError } from '$lib/api/client';
+	import { onAppBackground, onAppResume } from '$lib/app-lifecycle';
+	import { onServerReachable } from '$lib/offline/connectivity.svelte';
 	import { subscribeToList } from '$lib/realtime';
 	import { onConflict, onCreateRejected, onFlushOutcome } from '$lib/offline/flush';
 	import { refreshBadgeCount } from '$lib/pwa/badge';
@@ -158,6 +160,9 @@
 	let unsubscribeConflict: (() => void) | null = null;
 	let unsubscribeFlushOutcome: (() => void) | null = null;
 	let unsubscribeCreateRejected: (() => void) | null = null;
+	let unsubscribeResume: (() => void) | null = null;
+	let unsubscribeBackground: (() => void) | null = null;
+	let unsubscribeServerReachable: (() => void) | null = null;
 	// Shown when the flush loop severs a queued offline add this list rejected (the
 	// open-item limit being the routine case) — keyed + auto-dismissed like the undo toast.
 	let rejectionToast = $state<{ id: number; message: string } | null>(null);
@@ -383,7 +388,63 @@
 		return `${checkedItems.length} of ${visibleItems.length} done`;
 	});
 
-	async function loadAll() {
+	type LoadOptions = { fresh?: boolean; silent?: boolean };
+	type NormalizedLoadOptions = { fresh: boolean; silent: boolean };
+	let activeLoad: Promise<boolean> | null = null;
+	let pendingLoad: {
+		options: NormalizedLoadOptions;
+		waiters: Array<(ok: boolean) => void>;
+	} | null = null;
+	// Set when a resume/connectivity reconciliation could not reach the server; cleared by any
+	// successful fresh refresh. The connectivity monitor's next successful ping retries it.
+	let needsFreshRefresh = false;
+
+	function startLoad(options: NormalizedLoadOptions): Promise<boolean> {
+		const run = executeLoad(options).finally(() => {
+			activeLoad = null;
+			const next = pendingLoad;
+			pendingLoad = null;
+			if (next) {
+				void startLoad(next.options).then((ok) => {
+					for (const resolve of next.waiters) resolve(ok);
+				});
+			}
+		});
+		activeLoad = run;
+		return run;
+	}
+
+	/** Single-flight/coalesced load: a call made while one is already running queues one
+	 * follow-up pass (instead of racing it and letting an older response land last) and resolves
+	 * with that follow-up's outcome. */
+	function loadAll(options: LoadOptions): Promise<boolean> {
+		const normalized: NormalizedLoadOptions = {
+			fresh: options.fresh === true,
+			silent: options.silent === true
+		};
+		if (!activeLoad) return startLoad(normalized);
+		if (!pendingLoad) {
+			pendingLoad = { options: normalized, waiters: [] };
+		} else {
+			// Any call queued behind an in-flight load is a post-mount refresh (the cache-first
+			// initial mount is always the first call), so the follow-up is always a fresh read.
+			pendingLoad.options = {
+				fresh: true,
+				silent: pendingLoad.options.silent && normalized.silent
+			};
+		}
+		return new Promise((resolve) => pendingLoad!.waiters.push(resolve));
+	}
+
+	/** Fresh reconciliation read: bypasses cache fallbacks on every platform and clears the
+	 * pending-retry flag once the server answers. */
+	async function refreshFromServer(options: { silent?: boolean } = {}): Promise<boolean> {
+		const ok = await loadAll({ fresh: true, silent: options.silent === true });
+		if (ok) needsFreshRefresh = false;
+		return ok;
+	}
+
+	async function executeLoad(options: NormalizedLoadOptions): Promise<boolean> {
 		// Fired immediately, ahead of everything else below — it only needs
 		// `listId`, not any of the data those other fetches return, so there's
 		// no reason to make it wait behind them. Warms the read-only
@@ -433,10 +494,10 @@
 		}
 		try {
 			[list, categories, items, stores] = await Promise.all([
-				fetchList(listId),
-				fetchCategories(listId),
-				fetchItems(listId),
-				fetchStores(listId)
+				fetchList(listId, { fresh: options.fresh }),
+				fetchCategories(listId, { fresh: options.fresh }),
+				fetchItems(listId, { fresh: options.fresh }),
+				fetchStores(listId, { fresh: options.fresh })
 			]);
 			// A completed item's sub-tasks panel should end up collapsed regardless
 			// of *how* it got completed — this call is what catches the offline
@@ -452,15 +513,21 @@
 			const settings = await getSelectedStoreSettings(listId);
 			selectedStoreId = settings.storeId;
 			storeFilter = settings.filter;
-			const overrideEntries = selectedStoreId ? await fetchStoreCategoryOrder(selectedStoreId) : [];
+			const overrideEntries = selectedStoreId
+				? await fetchStoreCategoryOrder(selectedStoreId, { fresh: options.fresh })
+				: [];
 			storeCategoryOverrides.clear();
 			for (const entry of overrideEntries) {
 				storeCategoryOverrides.set(entry.categoryId, entry.sortOrder);
 			}
 
 			error = null;
+			return true;
 		} catch (err) {
-			error = err instanceof ApiError ? err.message : 'Failed to load list.';
+			// Background reconciliation failures (resume, connectivity recovery) keep the current
+			// screen without surfacing an error banner; the caller retries on the next reachable ping.
+			if (!options.silent) error = err instanceof ApiError ? err.message : 'Failed to load list.';
+			return false;
 		} finally {
 			loading = false;
 		}
@@ -471,7 +538,7 @@
 	// since `unlocked` is plain, unpersisted component state that starts false
 	// on every fresh mount.
 	function lockOnHide() {
-		if (document.hidden) unlocked = false;
+		unlocked = false;
 	}
 
 	// Called from every click that navigates into item edit or list settings —
@@ -500,7 +567,6 @@
 		showChecked = getShowChecked(listId);
 		for (const id of getExpandedSubtaskIds(listId)) expandedItemIds.add(id);
 		progressDisplay = getProgressDisplayPreference();
-		document.addEventListener('visibilitychange', lockOnHide);
 		// A back-navigation into this page (see nav-direction.ts's
 		// `rememberListScroll`) has SvelteKit apply its own restored scroll
 		// position before this component's own data even starts loading — the
@@ -510,7 +576,7 @@
 		// once `loadAll` resolves (and Svelte has actually painted the
 		// result) is what makes that restore stick.
 		const rememberedScroll = consumeListScroll(listId);
-		void loadAll().then(async () => {
+		void loadAll({ fresh: false }).then(async () => {
 			if (rememberedScroll === null) return;
 			await tick();
 			window.scrollTo(0, rememberedScroll);
@@ -548,16 +614,32 @@
 				const dirty = await isRowDirty(event.entityType, event.entityId);
 				// Silent auto-refresh: the removed "This list was updated" toast was the only
 				// previous effect, so re-run the load to keep the list fresh (PLAN_14_PHASE_SYNC_STATUS_OBSERVABILITY.md).
-				if (!dirty) void loadAll();
+				if (!dirty) void refreshFromServer();
 			})();
 		});
+		// The shared foreground signal is registered AFTER the realtime subscription above, so
+		// lifecycle dispatch awaits its resubscribe before this fresh fetch starts. That closes
+		// the gap where an update lands between reconnecting and fetching the snapshot.
+		unsubscribeResume = onAppResume(async () => {
+			if (!getToken()) return;
+			if (!(await refreshFromServer({ silent: true }))) needsFreshRefresh = true;
+		});
+		// Connectivity monitor retries a deferred reconciliation once the server answers again.
+		unsubscribeServerReachable = onServerReachable(() => {
+			if (!needsFreshRefresh) return;
+			// A failed retry leaves the flag set (refreshFromServer clears it only on success),
+			// so the next successful ping tries again.
+			void refreshFromServer({ silent: true });
+		});
+		// Shared across PWA and native: backgrounding re-locks even while the page stays mounted.
+		unsubscribeBackground = onAppBackground(lockOnHide);
 		// The offline flush loop's own conflict reconciliation (offline/flush.ts) can leave this
 		// page's in-memory `items`/etc. stale relative to the server's merged copy — there's no live
 		// broadcast to catch it, since it happened while this client was offline. Same silent
 		// refresh flow as a realtime event, not suppressed by `_dirty` since the flush already
 		// cleared it.
 		unsubscribeConflict = onConflict(() => {
-			void loadAll();
+			void refreshFromServer();
 		});
 		// A successful flush of this client's own queued offline edits has no realtime broadcast
 		// to catch it — the SSE connection is usually still reconnecting when the `online`-driven
@@ -565,7 +647,7 @@
 		// server's authoritative copy (real ids for offline-created rows, bumped versions) instead
 		// of leaving the optimistic temp-id/stale rows on screen until a manual refresh.
 		unsubscribeFlushOutcome = onFlushOutcome(({ ok }) => {
-			if (ok) void loadAll();
+			if (ok) void refreshFromServer();
 		});
 		// A queued offline create the server terminally rejected at flush time (e.g. the
 		// open-item limit — the local count was stale against another device's edits) has
@@ -588,8 +670,10 @@
 	});
 
 	onDestroy(() => {
-		document.removeEventListener('visibilitychange', lockOnHide);
 		unsubscribeRealtime?.();
+		unsubscribeResume?.();
+		unsubscribeBackground?.();
+		unsubscribeServerReachable?.();
 		unsubscribeConflict?.();
 		unsubscribeFlushOutcome?.();
 		unsubscribeCreateRejected?.();
@@ -763,7 +847,7 @@
 			} else {
 				error = err instanceof ApiError ? err.message : 'Failed to update item.';
 			}
-			void loadAll();
+			void refreshFromServer();
 		}
 	}
 
@@ -823,7 +907,7 @@
 			}
 		} catch (err) {
 			error = err instanceof ApiError ? err.message : 'Failed to update sub-task.';
-			void loadAll();
+			void refreshFromServer();
 		}
 	}
 
@@ -871,7 +955,7 @@
 			await deleteSubItem(listId, item.id, subtask.id);
 		} catch (err) {
 			error = err instanceof ApiError ? err.message : 'Failed to delete sub-task.';
-			void loadAll();
+			void refreshFromServer();
 		}
 	}
 
@@ -999,7 +1083,7 @@
 			});
 		} catch (err) {
 			error = err instanceof ApiError ? err.message : 'Failed to reorder item.';
-			void loadAll();
+			void refreshFromServer();
 		}
 	}
 
@@ -1014,7 +1098,7 @@
 			await deleteItem(listId, item.id);
 		} catch (err) {
 			error = err instanceof ApiError ? err.message : 'Failed to delete item.';
-			void loadAll();
+			void refreshFromServer();
 		}
 	}
 
@@ -1068,7 +1152,7 @@
 			await undoDeleteItem(listId, item.id);
 		} catch (err) {
 			error = err instanceof ApiError ? err.message : 'Failed to undo delete.';
-			void loadAll();
+			void refreshFromServer();
 		}
 	}
 
@@ -1092,7 +1176,7 @@
 			void refreshBadgeCount();
 		} catch (err) {
 			error = err instanceof ApiError ? err.message : 'Failed to undo update.';
-			void loadAll();
+			void refreshFromServer();
 		}
 	}
 
@@ -1102,7 +1186,7 @@
 			await deleteItem(listId, item.id);
 		} catch (err) {
 			error = err instanceof ApiError ? err.message : 'Failed to undo add.';
-			void loadAll();
+			void refreshFromServer();
 		}
 	}
 
@@ -1130,7 +1214,7 @@
 			await Promise.all(toUncheck.map((item) => updateItem(listId, item.id, { checked: false })));
 		} catch (err) {
 			error = err instanceof ApiError ? err.message : 'Failed to update item.';
-			void loadAll();
+			void refreshFromServer();
 		}
 	}
 

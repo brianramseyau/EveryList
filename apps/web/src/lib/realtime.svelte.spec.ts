@@ -19,27 +19,38 @@ vi.mock('@adonisjs/transmit-client', () => ({
 
 vi.mock('./api/token', () => ({ getToken: vi.fn() }));
 vi.mock('./api/base-url', () => ({ apiBaseUrl: vi.fn().mockReturnValue('') }));
-vi.mock('@capacitor/core', () => ({
-	Capacitor: { isNativePlatform: vi.fn().mockReturnValue(false) }
-}));
-vi.mock('@capacitor/app', () => ({ App: { addListener: vi.fn() } }));
 
 const { getToken } = await import('./api/token');
 const { apiBaseUrl } = await import('./api/base-url');
-const { Capacitor } = await import('@capacitor/core');
-const { App } = await import('@capacitor/app');
+const { flushAppLifecycleForTesting, onAppResume, resetAppLifecycleForTesting } =
+	await import('./app-lifecycle');
 const { subscribeToList, resetRealtimeClientForTesting } = await import('./realtime');
+
+function setHidden(hidden: boolean) {
+	Object.defineProperty(document, 'hidden', { value: hidden, configurable: true });
+	document.dispatchEvent(new Event('visibilitychange'));
+}
+
+async function resumeApp() {
+	setHidden(true);
+	setHidden(false);
+	await flushAppLifecycleForTesting();
+}
 
 describe('realtime', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
 		resetRealtimeClientForTesting();
+		resetAppLifecycleForTesting();
+		Object.defineProperty(document, 'hidden', { value: false, configurable: true });
 	});
 
 	afterEach(() => {
+		vi.useRealTimers();
 		resetRealtimeClientForTesting();
+		resetAppLifecycleForTesting();
+		Object.defineProperty(document, 'hidden', { value: false, configurable: true });
 		vi.mocked(apiBaseUrl).mockReturnValue('');
-		vi.mocked(Capacitor.isNativePlatform).mockReturnValue(false);
 	});
 
 	it('subscribes to the given list channel and forwards messages', () => {
@@ -127,75 +138,76 @@ describe('realtime', () => {
 		await Promise.resolve();
 	});
 
-	it('registers an appStateChange listener on native and recreates the subscription on resume', async () => {
-		vi.mocked(Capacitor.isNativePlatform).mockReturnValue(true);
-		let stateHandler: ((state: { isActive: boolean }) => void) | undefined;
-		vi.mocked(App.addListener).mockImplementation((_event, handler) => {
-			stateHandler = handler as unknown as (state: { isActive: boolean }) => void;
-			return Promise.resolve({ remove: vi.fn() });
-		});
-
+	it('rebuilds the subscription on resume for the web/PWA build through the shared lifecycle', async () => {
 		subscribeToList(1, vi.fn());
 		expect(subscription).toHaveBeenCalledTimes(1);
 		expect(create).toHaveBeenCalledTimes(1);
 
-		stateHandler?.({ isActive: true });
+		await resumeApp();
 
 		expect(del).toHaveBeenCalledTimes(1);
 		expect(subscription).toHaveBeenCalledTimes(2);
 		expect(create).toHaveBeenCalledTimes(2);
 	});
 
-	it('swallows a delete/create failure during the appStateChange resubscribe', async () => {
-		vi.mocked(Capacitor.isNativePlatform).mockReturnValue(true);
-		let stateHandler: ((state: { isActive: boolean }) => void) | undefined;
-		vi.mocked(App.addListener).mockImplementation((_event, handler) => {
-			stateHandler = handler as unknown as (state: { isActive: boolean }) => void;
-			return Promise.resolve({ remove: vi.fn() });
-		});
-
+	it('swallows delete/create failures during the resume resubscribe', async () => {
 		subscribeToList(1, vi.fn());
 		del.mockRejectedValueOnce(new Error('delete failed'));
 		create.mockRejectedValueOnce(new Error('create failed'));
 
-		expect(() => stateHandler?.({ isActive: true })).not.toThrow();
-		await Promise.resolve();
-		await Promise.resolve();
+		await expect(resumeApp()).resolves.toBeUndefined();
 
 		expect(subscription).toHaveBeenCalledTimes(2);
 	});
 
-	it('does not recreate the subscription when appStateChange fires with isActive false', () => {
-		vi.mocked(Capacitor.isNativePlatform).mockReturnValue(true);
-		let stateHandler: ((state: { isActive: boolean }) => void) | undefined;
-		vi.mocked(App.addListener).mockImplementation((_event, handler) => {
-			stateHandler = handler as unknown as (state: { isActive: boolean }) => void;
-			return Promise.resolve({ remove: vi.fn() });
-		});
-
-		subscribeToList(1, vi.fn());
-		stateHandler?.({ isActive: false });
-
-		expect(subscription).toHaveBeenCalledTimes(1);
-	});
-
-	it('removes the appStateChange listener on unsubscribe (native)', async () => {
-		vi.mocked(Capacitor.isNativePlatform).mockReturnValue(true);
-		const remove = vi.fn();
-		vi.mocked(App.addListener).mockResolvedValue({ remove });
-
+	it('removes its lifecycle listener on unsubscribe', async () => {
 		const unsubscribe = subscribeToList(1, vi.fn());
 		unsubscribe();
-		await Promise.resolve();
-		await Promise.resolve();
+		await resumeApp();
 
-		expect(remove).toHaveBeenCalled();
+		expect(subscription).toHaveBeenCalledTimes(1);
+		expect(create).toHaveBeenCalledTimes(1);
 	});
 
-	it('does not register an appStateChange listener on the web build', () => {
-		vi.mocked(Capacitor.isNativePlatform).mockReturnValue(false);
-		subscribeToList(1, vi.fn());
+	it('deletes a socket created after the component unsubscribed mid-reconnect', async () => {
+		const unsubscribe = subscribeToList(1, vi.fn());
+		let resolveCreate!: () => void;
+		create.mockImplementationOnce(
+			() =>
+				new Promise<void>((resolve) => {
+					resolveCreate = resolve;
+				})
+		);
 
-		expect(App.addListener).not.toHaveBeenCalled();
+		setHidden(true);
+		setHidden(false);
+		await Promise.resolve();
+		unsubscribe();
+		del.mockRejectedValueOnce(new Error('late cleanup failed'));
+		resolveCreate();
+		await flushAppLifecycleForTesting();
+
+		// Old-socket delete on reconnect + unsubscribe's delete + late cleanup of the new socket.
+		expect(del).toHaveBeenCalledTimes(3);
+	});
+
+	it('does not let a subscription that never connects block later resume listeners', async () => {
+		vi.useFakeTimers();
+		const later = vi.fn();
+		subscribeToList(1, vi.fn());
+		onAppResume(later);
+		create.mockImplementationOnce(() => new Promise<void>(() => {}));
+
+		setHidden(true);
+		setHidden(false);
+		const dispatch = flushAppLifecycleForTesting();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(later).not.toHaveBeenCalled();
+
+		await vi.advanceTimersByTimeAsync(2000);
+		await dispatch;
+
+		expect(later).toHaveBeenCalledTimes(1);
+		vi.useRealTimers();
 	});
 });

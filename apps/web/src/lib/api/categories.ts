@@ -1,11 +1,11 @@
 import type { CategoryDto } from '@everylist/shared';
-import { apiDelete, apiGet, apiPatch, apiPost } from './client';
+import { apiDelete, apiPatch, apiPost } from './client';
 import { offlineCreate, offlineMutate, offlineReorder } from '$lib/offline/sync-engine';
 // `vi.mock('$lib/offline/db', …)` in the item-detail page spec corrupts this import's V8
 // attribution once merged into the full suite (see $lib/offline/flush.ts and sync-queue.ts).
 /* v8 ignore start */
 import { getDb } from '$lib/offline/db';
-import { withCacheFallback } from './cache-fallback';
+import { readJson, withCacheFallback, type ReadOptions } from './cache-fallback';
 /* v8 ignore stop */
 
 /** This list's cached categories — see `getCachedItems` in items.ts for why an instant,
@@ -19,10 +19,16 @@ export async function getCachedCategories(listId: number): Promise<CategoryDto[]
 	return rows.sort((a, b) => a.sortOrder - b.sortOrder);
 }
 
-export async function fetchCategories(listId: number): Promise<CategoryDto[]> {
+export async function fetchCategories(
+	listId: number,
+	options: ReadOptions = {}
+): Promise<CategoryDto[]> {
 	return withCacheFallback(
 		async () => {
-			const categories = await apiGet<CategoryDto[]>(`/api/v1/lists/${listId}/categories`);
+			const categories = await readJson<CategoryDto[]>(
+				`/api/v1/lists/${listId}/categories`,
+				options
+			);
 			// Cache the server's copies into Dexie so a later offline edit can read the row's
 			// `version` for its `expectedVersion` — see fetchItems in items.ts for the full rationale.
 			const db = getDb();
@@ -34,7 +40,8 @@ export async function fetchCategories(listId: number): Promise<CategoryDto[]> {
 			}
 			return categories;
 		},
-		() => getCachedCategories(listId)
+		() => getCachedCategories(listId),
+		options
 	);
 }
 

@@ -16,7 +16,7 @@ import { apiDelete, apiGet, apiPatch, apiPost } from './client';
 import { getDb, type EveryListDB } from '$lib/offline/db';
 import { offlineCreate, offlineMutate } from '$lib/offline/sync-engine';
 import { dequeueMutation, findPendingMutation } from '$lib/offline/sync-queue';
-import { withCacheFallback } from './cache-fallback';
+import { readJson, withCacheFallback, type ReadOptions } from './cache-fallback';
 /* v8 ignore stop */
 
 /**
@@ -74,10 +74,10 @@ export async function getCachedItems(listId: number): Promise<ItemDto[] | undefi
 	return mergeDirtySubItems(db, rows);
 }
 
-export async function fetchItems(listId: number): Promise<ItemDto[]> {
+export async function fetchItems(listId: number, options: ReadOptions = {}): Promise<ItemDto[]> {
 	return withCacheFallback(
 		async () => {
-			const items = await apiGet<ItemDto[]>(`/api/v1/lists/${listId}/items`);
+			const items = await readJson<ItemDto[]>(`/api/v1/lists/${listId}/items`, options);
 			// Cache the server's copies into Dexie so a later offline edit can read the row's
 			// `version` to send as `expectedVersion` — without this the row is never cached and
 			// an offline toggle enqueues `expectedVersion: 0`, guaranteeing a spurious 409 on sync
@@ -127,7 +127,8 @@ export async function fetchItems(listId: number): Promise<ItemDto[]> {
 			const merged = [...byId.values()].sort((a, b) => a.sortOrder - b.sortOrder);
 			return mergeDirtySubItems(db, merged);
 		},
-		() => getCachedItems(listId)
+		() => getCachedItems(listId),
+		options
 	);
 }
 

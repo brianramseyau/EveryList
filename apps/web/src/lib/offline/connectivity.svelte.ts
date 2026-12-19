@@ -1,4 +1,6 @@
+import { SvelteSet } from 'svelte/reactivity';
 import { fetchPing } from '$lib/api/ping';
+import { onAppResume } from '$lib/app-lifecycle';
 import { onFlushOutcome } from '$lib/offline/flush';
 import { pendingMutations } from '$lib/offline/sync-queue';
 
@@ -11,7 +13,16 @@ let pingInterval: ReturnType<typeof setInterval> | null = null;
 let unsubscribeFlush: (() => void) | null = null;
 let onOffline: (() => void) | null = null;
 let onOnline: (() => void) | null = null;
+let offResume: (() => void) | null = null;
 let started = false;
+const serverReachableListeners = new SvelteSet<() => void>();
+
+/** Registers a callback fired after any successful ping. Used by screens that deferred a fresh
+ * reconciliation read because the server was unreachable when they resumed. */
+export function onServerReachable(listener: () => void): () => void {
+	serverReachableListeners.add(listener);
+	return () => serverReachableListeners.delete(listener);
+}
 
 /** `navigator.onLine === false` is authoritative for the offline case — the
  * service worker's `NetworkFirst` cache could otherwise serve a stale cached
@@ -30,6 +41,9 @@ async function pingNow(): Promise<void> {
 		serverUnavailable = true;
 		return;
 	}
+	// The server answered regardless of whether queued writes are still draining — wake any
+	// screen waiting for a chance to retry its fresh reconciliation read.
+	for (const listener of [...serverReachableListeners]) listener();
 	// A bare ping succeeding doesn't mean this client's own queued writes have landed — the
 	// flush loop's `online` listener races this same ping on reconnect, and the ping (a single
 	// cheap round trip) routinely wins before `flushQueue` has replayed a pending mutation and
@@ -62,6 +76,7 @@ export function startConnectivityMonitor(): void {
 	};
 	window.addEventListener('offline', onOffline);
 	window.addEventListener('online', onOnline);
+	offResume = onAppResume(() => void pingNow());
 
 	pingInterval = setInterval(() => void pingNow(), PING_INTERVAL_MS);
 	unsubscribeFlush = onFlushOutcome(({ ok }) => {
@@ -93,8 +108,11 @@ export function resetConnectivityForTesting(): void {
 		if (onOffline) window.removeEventListener('offline', onOffline);
 		if (onOnline) window.removeEventListener('online', onOnline);
 	}
+	offResume?.();
+	offResume = null;
 	onOffline = null;
 	onOnline = null;
+	serverReachableListeners.clear();
 	serverUnavailable = false;
 	lastSuccessfulSyncAt = null;
 	started = false;

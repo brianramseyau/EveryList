@@ -31,6 +31,16 @@ describe('withCacheFallback', () => {
 		expect(result).toBe('cached');
 	});
 
+	it('rethrows a network failure without falling back when fresh is requested', async () => {
+		const networkError = new TypeError('Failed to fetch');
+		const fallback = vi.fn();
+
+		await expect(
+			withCacheFallback(() => Promise.reject(networkError), fallback, { fresh: true })
+		).rejects.toBe(networkError);
+		expect(fallback).not.toHaveBeenCalled();
+	});
+
 	it('rethrows the original error when the fallback also yields undefined', async () => {
 		const networkError = new TypeError('Failed to fetch');
 
