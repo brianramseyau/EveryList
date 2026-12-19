@@ -135,10 +135,12 @@ small adapter; the response to resume is identical on PWA and native.
   cache read is treated as a cache miss and still continues to the network.
 - Refreshed list/category/item/store data is committed as soon as it arrives; store settings and
   aisle order are applied separately under a selection revision so a shopper's newer store choice
-  (or a check-off during that wait) cannot be overwritten. A remembered store no longer attached
-  to the list behaves as no store selected and skips its aisle-order request. Silent refresh
-  failures still show the error when no list is visible. Scroll restoration waits for the first
-  usable snapshot and is discarded on teardown.
+  cannot be overwritten. A separate local-item revision detects any optimistic item edit that
+  overlapped the fetch (even while `fetchStores` or `fetchItems` was still pending), keeps the
+  newer row, and triggers one follow-up fresh read. A remembered store no longer attached to the
+  list behaves as no store selected and skips its aisle-order request. Silent refresh failures
+  still show the error when no list is visible. Scroll restoration waits for the first usable
+  snapshot and is discarded on teardown.
 - On initial launch while offline, the page still paints from cache and marks itself as needing a
   fresh refresh; the first successful ping or next resume reconciles it.
 

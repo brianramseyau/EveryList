@@ -3341,12 +3341,25 @@ describe('List detail +page.svelte', () => {
 			deletedAt: null,
 			version: 1
 		};
-		vi.mocked(fetchStores).mockResolvedValue([store]);
+		const otherStore = {
+			id: 21,
+			name: 'Other Shop',
+			color: '#3b82f6',
+			createdBy: 1,
+			createdAt: TS,
+			updatedAt: null,
+			deletedAt: null,
+			version: 1
+		};
+		vi.mocked(fetchStores).mockResolvedValue([store, otherStore]);
 		vi.mocked(getSelectedStoreSettings).mockResolvedValue({ storeId: 20, filter: 'store' });
+		vi.mocked(fetchItems).mockResolvedValue([
+			makeItem({ id: 100, name: 'Bananas', categoryId: 10, storeId: 20 }),
+			makeItem({ id: 101, name: 'Bread', categoryId: 11, storeId: 21 })
+		]);
 		render(ListDetailPage);
-		await expect
-			.element(page.getByText('Nothing here yet. Add your first item above.'))
-			.toBeInTheDocument();
+		await expect.element(page.getByText('Bananas')).toBeInTheDocument();
+		await expect.element(page.getByText('Bread')).not.toBeInTheDocument();
 		await expect.poll(() => vi.mocked(fetchStoreCategoryOrder).mock.calls.length).toBe(1);
 
 		// The store was already selected; this refresh's aisle-order read is slow.
@@ -3366,6 +3379,38 @@ describe('List detail +page.svelte', () => {
 		await resumed;
 
 		await expect.element(page.getByRole('button', { name: 'Corner Shop' })).not.toBeInTheDocument();
+		// Items from every store stay visible: the cleared selection was not replaced by the
+		// older refresh's store choice when its aisle order arrived.
+		await expect.element(page.getByText('Bananas')).toBeInTheDocument();
+		await expect.element(page.getByText('Bread')).toBeInTheDocument();
+	});
+
+	it('keeps a check-off made while fetchStores is still pending', async () => {
+		const bananas = makeItem({ id: 100, name: 'Bananas', categoryId: 10, checked: false });
+		vi.mocked(fetchItems).mockResolvedValue([bananas]);
+		render(ListDetailPage);
+		const checkbox = page.getByRole('checkbox', { name: 'Bananas' });
+		await expect.element(checkbox).toBeInTheDocument();
+
+		const stores = deferred<never[]>();
+		vi.mocked(fetchStores).mockReturnValueOnce(stores.promise);
+		vi.mocked(fetchItems).mockResolvedValue([bananas]);
+		setHidden(true);
+		setHidden(false);
+		const resumed = flushAppLifecycleForTesting();
+		await expect.poll(() => vi.mocked(fetchStores).mock.calls.length).toBe(2);
+
+		await checkbox.click();
+		await expect.element(checkbox).toBeChecked();
+
+		vi.mocked(fetchItems).mockResolvedValue([
+			makeItem({ id: 100, name: 'Bananas', categoryId: 10, checked: true })
+		]);
+		stores.resolve([]);
+		await resumed;
+
+		await expect.poll(() => vi.mocked(fetchItems).mock.calls.length).toBeGreaterThanOrEqual(3);
+		await expect.element(checkbox).toBeChecked();
 	});
 
 	it('shows the load error when a resume replaces an uncached initial load that then fails', async () => {

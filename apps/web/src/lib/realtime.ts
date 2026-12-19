@@ -119,6 +119,7 @@ export function subscribeToList(
 	let waitingForLateReconnect: Promise<void> | null = null;
 	let subscription: ChannelSubscription | null = null;
 	let offMessage: (() => void) | null = null;
+	let initialOpen: Promise<void> | null = null;
 
 	function attach(target: ChannelSubscription) {
 		subscription = target;
@@ -171,11 +172,15 @@ export function subscribeToList(
 	// subscription; otherwise the old delete would evict the new entry when it settles.
 	const pendingRemoval = pendingRemovals.get(channel);
 	if (pendingRemoval) {
-		void pendingRemoval.then(() => {
-			if (!disposed) void openInitial();
+		initialOpen = pendingRemoval.then(() => {
+			if (disposed) return;
+			return openInitial();
 		});
+		void initialOpen;
 	} else {
-		void openInitial();
+		// Also retained so a resume racing the initial open can wait for the connection.
+		initialOpen = openInitial();
+		void initialOpen;
 	}
 
 	function runReconnect(): Promise<void> {
@@ -186,9 +191,10 @@ export function subscribeToList(
 		const old = subscription;
 		const task = (async () => {
 			if (!old) {
-				// Initial subscription is waiting behind a previous removal; it opens itself once
-				// that settles, so this reconnect only needs to wait for the same boundary.
-				await pendingRemovals.get(channel);
+				// Initial subscription is waiting behind a previous removal (and then its own
+				// subscribe). Wait for the complete open so a late-reconnect signal can only fire
+				// once the replacement is actually ready to receive broadcasts.
+				await initialOpen;
 				return;
 			}
 			offMessage?.();

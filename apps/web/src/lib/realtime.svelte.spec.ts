@@ -460,6 +460,10 @@ describe('realtime', () => {
 			dispatch: (event: SyncEventDto) => void;
 		};
 		let cached: FakeSubscription | null = null;
+		let resolveReplacementCreate!: () => void;
+		const replacementCreate = new Promise<void>((resolve) => {
+			resolveReplacementCreate = resolve;
+		});
 		const makeFakeSubscription = (waitForDelete: boolean): FakeSubscription => {
 			let deleted = false;
 			const handlers = new Set<(event: SyncEventDto) => void>();
@@ -467,7 +471,7 @@ describe('realtime', () => {
 				get isDeleted() {
 					return deleted;
 				},
-				create: vi.fn(async () => {}),
+				create: vi.fn(waitForDelete ? async () => {} : () => replacementCreate),
 				forceCreate: vi.fn(async () => {}),
 				delete: vi.fn(async () => {
 					if (waitForDelete) {
@@ -508,11 +512,12 @@ describe('realtime', () => {
 		// Dispose the old page and mount a new one while the old removal is still pending.
 		unsubscribe();
 		const secondEvents = vi.fn();
-		const unsubscribeNew = subscribeToList(1, secondEvents);
+		const onLateReconnect = vi.fn();
+		const unsubscribeNew = subscribeToList(1, secondEvents, onLateReconnect);
 		await vi.advanceTimersByTimeAsync(0);
 		expect(subscription).toHaveBeenCalledTimes(1);
 
-		// Even a resume before the new mount opens waits on the same pending removal.
+		// A resume before the new mount opens waits for the removal and then the connection.
 		setHidden(true);
 		setHidden(false);
 		const secondResume = flushAppLifecycleForTesting();
@@ -523,6 +528,13 @@ describe('realtime', () => {
 		finishLateDelete();
 		await vi.advanceTimersByTimeAsync(0);
 		expect(subscription).toHaveBeenCalledTimes(2);
+		expect(onLateReconnect).not.toHaveBeenCalled();
+		await vi.advanceTimersByTimeAsync(2000);
+		expect(onLateReconnect).not.toHaveBeenCalled();
+
+		resolveReplacementCreate();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(onLateReconnect).toHaveBeenCalledTimes(1);
 		const replacement = cached!;
 		expect(replacement).not.toBe(first);
 		const event = {

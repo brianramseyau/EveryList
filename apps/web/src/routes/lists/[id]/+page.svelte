@@ -87,6 +87,12 @@
 	// Bumped whenever the shopper changes their store selection on this page, so an in-flight
 	// refresh cannot re-apply an older selection/filter/aisle order after the choice was made.
 	let selectionRevision = 0;
+	// Bumped by every optimistic local item mutation. A snapshot fetched before that edit must not
+	// overwrite it; executeLoad sees the revision moved and triggers one follow-up fresh read.
+	let localItemRevision = 0;
+	function noteLocalItemEdit() {
+		localItemRevision += 1;
+	}
 	let pendingScrollRestore: number | null = null;
 	let destroyed = false;
 	let loading = $state(true);
@@ -457,6 +463,7 @@
 		// scroll position. Realtime/conflict/flush-outcome refreshes reuse this same
 		// function while `list` is already populated, and must patch state in place
 		// instead of tearing the DOM down and rebuilding it under the user.
+		const itemEditRevisionAtStart = localItemRevision;
 		const isFirstLoad = !list;
 		if (isFirstLoad) {
 			// Paint instantly from Dexie (already includes any of this device's own
@@ -515,9 +522,10 @@
 			// Commit the refreshed list data as soon as it arrives. Waiting for store settings or
 			// aisle order before assigning items used to let a local check-off done during that
 			// wait be overwritten by this older snapshot.
+			const itemSnapshotSuperseded = itemEditRevisionAtStart !== localItemRevision;
 			list = nextList;
 			categories = nextCategories;
-			items = nextItems;
+			if (!itemSnapshotSuperseded) items = nextItems;
 			stores = nextStores;
 			loading = false;
 
@@ -535,8 +543,14 @@
 			error = null;
 			// Initial cache-first/offline reads still owe the screen a server-confirmed snapshot;
 			// a successful fresh read is the only thing that clears the retry flag.
-			needsFreshRefresh = !options.fresh;
+			needsFreshRefresh = !options.fresh || itemSnapshotSuperseded;
 			void restorePendingScroll();
+
+			if (itemSnapshotSuperseded) {
+				// Keep the newer local edit on screen and fetch a snapshot that includes it.
+				void refreshFromServer({ silent: true });
+				return true;
+			}
 
 			// Apply the selection/filter/aisle order separately, and only if the shopper did not
 			// change their choice while this read or the aisle-order request was in flight.
@@ -779,6 +793,7 @@
 			// one (a checked match it unchecked) — replace that row in place rather
 			// than appending a duplicate.
 			const existingIndex = items.findIndex((current) => current.id === item.id);
+			noteLocalItemEdit();
 			items =
 				existingIndex === -1
 					? [...items, item].sort((a, b) => a.sortOrder - b.sortOrder)
@@ -870,6 +885,7 @@
 				return;
 			}
 		}
+		noteLocalItemEdit();
 		items = items.map((current) =>
 			current.id === item.id ? { ...current, checked: nextChecked } : current
 		);
@@ -931,6 +947,7 @@
 	async function toggleSubtaskChecked(item: ItemDto, subtask: SubItemDto) {
 		if (isViewer) return;
 		const nextChecked = !subtask.checked;
+		noteLocalItemEdit();
 		items = items.map((current) =>
 			current.id === item.id
 				? {
@@ -988,6 +1005,7 @@
 			// failing, so it would "succeed" with the pre-add list and the new
 			// sub-task just wouldn't appear until something else reloads later.
 			const created = await createSubItem(listId, item.id, name);
+			noteLocalItemEdit();
 			items = items.map((current) =>
 				current.id === item.id
 					? { ...current, subItems: [...(current.subItems ?? []), created] }
@@ -1003,6 +1021,7 @@
 		// UI — kept as defense-in-depth.
 		/* v8 ignore next */
 		if (isViewer) return;
+		noteLocalItemEdit();
 		items = items.map((current) =>
 			current.id === item.id
 				? { ...current, subItems: current.subItems?.filter((row) => row.id !== subtask.id) }
@@ -1131,6 +1150,7 @@
 		};
 
 		withoutDragged.splice(insertAt, 0, updatedItem);
+		noteLocalItemEdit();
 		items = withoutDragged;
 
 		try {
@@ -1150,6 +1170,7 @@
 		// as defense-in-depth.
 		/* v8 ignore next */
 		if (isViewer) return;
+		noteLocalItemEdit();
 		items = items.filter((current) => current.id !== item.id);
 		try {
 			await deleteItem(listId, item.id);
@@ -1203,6 +1224,7 @@
 		// Undo is clicked — concatenating unconditionally would then duplicate it.
 		if (!items.some((current) => current.id === item.id)) {
 			markUndoAnimating(item.id, 'slide');
+			noteLocalItemEdit();
 			items = [...items, item].sort((a, b) => a.sortOrder - b.sortOrder);
 		}
 		try {
@@ -1225,6 +1247,7 @@
 		// strike instead) depends on `showChecked` *now*, not on whatever it was when it was
 		// checked off.
 		if (!revertTo) markUndoAnimating(item.id, showChecked ? 'unstrike' : 'slide');
+		noteLocalItemEdit();
 		items = items.map((current) =>
 			current.id === item.id ? { ...current, checked: revertTo } : current
 		);
@@ -1238,6 +1261,7 @@
 	}
 
 	async function undoAddItem(item: ItemDto) {
+		noteLocalItemEdit();
 		items = items.filter((current) => current.id !== item.id);
 		try {
 			await deleteItem(listId, item.id);
@@ -1266,6 +1290,7 @@
 		if (isViewer) return;
 		confirmAction = null;
 		const toUncheck = items.filter((item) => item.checked);
+		noteLocalItemEdit();
 		items = items.map((item) => (item.checked ? { ...item, checked: false } : item));
 		try {
 			await Promise.all(toUncheck.map((item) => updateItem(listId, item.id, { checked: false })));
