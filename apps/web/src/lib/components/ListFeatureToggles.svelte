@@ -121,14 +121,16 @@
 		</Toggle>
 	{/if}
 
-	<Toggle
-		checked={values.useRowTapCheck}
-		onchange={() => onToggle('useRowTapCheck')}
-		class={ROW_CLASS}
-	>
-		Tap row to check items off
-		<span class="block text-xs font-normal text-gray-500 dark:text-gray-400">
+	<div class="flex flex-col gap-1">
+		<Toggle
+			checked={values.useRowTapCheck}
+			onchange={() => onToggle('useRowTapCheck')}
+			class={ROW_CLASS}
+		>
+			Tap row to check items off
+		</Toggle>
+		<p class="px-3 text-xs text-gray-500 dark:text-gray-400">
 			When off, only the checkbox checks items off.
-		</span>
-	</Toggle>
+		</p>
+	</div>
 </div>
