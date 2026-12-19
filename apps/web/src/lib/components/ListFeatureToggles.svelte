@@ -5,6 +5,7 @@
 	const ROW_CLASS =
 		'w-full flex-row-reverse items-center justify-between rounded-lg border border-gray-200 px-3 py-3 text-gray-700 dark:border-gray-700 dark:text-gray-200';
 	const SUB_ROW_CLASS = `ml-4 ${ROW_CLASS}`;
+	const rowTapHelpId = $props.id();
 
 	let {
 		values,
@@ -126,10 +127,11 @@
 			checked={values.useRowTapCheck}
 			onchange={() => onToggle('useRowTapCheck')}
 			class={ROW_CLASS}
+			aria-describedby={rowTapHelpId}
 		>
 			Tap row to check items off
 		</Toggle>
-		<p class="px-3 text-xs text-gray-500 dark:text-gray-400">
+		<p id={rowTapHelpId} class="px-3 text-xs text-gray-500 dark:text-gray-400">
 			When off, only the checkbox checks items off.
 		</p>
 	</div>
