@@ -135,8 +135,19 @@ export async function apiFetch<T = unknown>(
 	return unwrap<T>(body);
 }
 
-export function apiGet<T>(path: string): Promise<T> {
-	return apiFetch<T>(path);
+/** Header read by the PWA service worker's runtime-cache route (pwa.config.mjs): a request that
+ * carries it skips `api-get-cache` entirely, so fresh reconciliation reads cannot be satisfied
+ * by cached JSON. Same-origin in the PWA; harmless on native, where no service worker runs. */
+export const FRESH_READ_HEADER = 'X-Everylist-Fresh';
+
+export function apiGet<T>(
+	path: string,
+	options: { fresh?: boolean; signal?: AbortSignal } = {}
+): Promise<T> {
+	const init: RequestInit = {};
+	if (options.fresh) init.headers = { [FRESH_READ_HEADER]: '1' };
+	if (options.signal) init.signal = options.signal;
+	return apiFetch<T>(path, init);
 }
 
 export function apiPost<T>(path: string, json?: unknown): Promise<T> {

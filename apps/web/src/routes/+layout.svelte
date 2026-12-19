@@ -27,6 +27,7 @@
 	import { runUndo } from '$lib/undo';
 	import { disablePinchZoom } from '$lib/pinch-zoom';
 	import { consumeNavDirection, consumeSkipTransition } from '$lib/nav-direction';
+	import { startAppLifecycle } from '$lib/app-lifecycle';
 	import { startFlushLoop } from '$lib/offline/flush';
 	import { startConnectivityMonitor } from '$lib/offline/connectivity.svelte';
 	import { startBackgroundSync } from '$lib/offline/background-sync';
@@ -238,6 +239,7 @@
 				}
 			});
 		}
+		startAppLifecycle();
 		startFlushLoop();
 		startConnectivityMonitor();
 		startBackgroundSync();

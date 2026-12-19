@@ -1,5 +1,5 @@
 import type { StoreCategoryOrderDto, StoreDto } from '@everylist/shared';
-import { apiDelete, apiGet, apiPatch, apiPost } from './client';
+import { apiDelete, apiPatch, apiPost } from './client';
 import {
 	offlineCreate,
 	offlineMutate,
@@ -10,7 +10,7 @@ import {
 // attribution once merged into the full suite (see $lib/offline/flush.ts and sync-queue.ts).
 /* v8 ignore start */
 import { getDb } from '$lib/offline/db';
-import { withCacheFallback } from './cache-fallback';
+import { persistCache, readJson, withCacheFallback, type ReadOptions } from './cache-fallback';
 /* v8 ignore stop */
 
 export type { StoreCategoryOrderDto };
@@ -24,20 +24,25 @@ export async function getCachedStores(): Promise<StoreDto[] | undefined> {
 	return db.stores.filter((store) => !store.deletedAt).toArray();
 }
 
-export async function fetchStores(listId: number): Promise<StoreDto[]> {
-	return withCacheFallback(async () => {
-		const stores = await apiGet<StoreDto[]>(`/api/v1/lists/${listId}/stores`);
-		// Cache the server's copies into Dexie so a later offline edit can read the row's
-		// `version` for its `expectedVersion` — see fetchItems in items.ts for the full rationale.
-		const db = getDb();
-		if (db) {
-			const ids = stores.map((store) => store.id);
-			const existing = await db.stores.bulkGet(ids);
-			const toPut = stores.filter((_store, index) => !existing[index]?._dirty);
-			if (toPut.length > 0) await db.stores.bulkPut(toPut);
-		}
-		return stores;
-	}, getCachedStores);
+export async function fetchStores(listId: number, options: ReadOptions = {}): Promise<StoreDto[]> {
+	return withCacheFallback(
+		async () => {
+			const stores = await readJson<StoreDto[]>(`/api/v1/lists/${listId}/stores`, options);
+			// Cache the server's copies into Dexie so a later offline edit can read the row's
+			// `version` for its `expectedVersion` — see fetchItems in items.ts for the full rationale.
+			await persistCache(async () => {
+				const db = getDb();
+				if (!db) return;
+				const ids = stores.map((store) => store.id);
+				const existing = await db.stores.bulkGet(ids);
+				const toPut = stores.filter((_store, index) => !existing[index]?._dirty);
+				if (toPut.length > 0) await db.stores.bulkPut(toPut);
+			});
+			return stores;
+		},
+		getCachedStores,
+		options
+	);
 }
 
 /** Attaches an existing store (storeId) or creates + attaches a new one (name). Attaching by id
@@ -124,18 +129,25 @@ export async function updateStore(
 	});
 }
 
-export function fetchStoreCategoryOrder(storeId: number): Promise<StoreCategoryOrderDto[]> {
+export function fetchStoreCategoryOrder(
+	storeId: number,
+	options: ReadOptions = {}
+): Promise<StoreCategoryOrderDto[]> {
 	return withCacheFallback(
 		async () => {
-			const rows = await apiGet<StoreCategoryOrderDto[]>(`/api/v1/stores/${storeId}/categories`);
-			const db = getDb();
-			if (db) {
+			const rows = await readJson<StoreCategoryOrderDto[]>(
+				`/api/v1/stores/${storeId}/categories`,
+				options
+			);
+			await persistCache(async () => {
+				const db = getDb();
+				if (!db) return;
 				const existing = await db.storeCategoryOrders.bulkGet(
 					rows.map((row) => [row.storeId, row.categoryId] as [number, number])
 				);
 				const toPut = rows.filter((_row, index) => !existing[index]?._dirty);
 				if (toPut.length > 0) await db.storeCategoryOrders.bulkPut(toPut);
-			}
+			});
 			return rows;
 		},
 		async () => {
@@ -146,7 +158,8 @@ export function fetchStoreCategoryOrder(storeId: number): Promise<StoreCategoryO
 				.equals(storeId)
 				.filter((row) => !row.deletedAt)
 				.toArray();
-		}
+		},
+		options
 	);
 }
 

@@ -1,4 +1,33 @@
-import { ApiError } from './client';
+import { ApiError, apiGet } from './client';
+
+/** Options shared by cache-backed read fetchers. `fresh` marks a reconciliation read: it must be
+ * answered by the server and must never fall back to Dexie (or, via the request header, to the
+ * service worker cache). Initial paint/revisit reads omit it and keep the offline fallback. */
+export interface ReadOptions {
+	fresh?: boolean;
+	/** Cancels the in-flight request (used by the list page's bounded, superseding loads). */
+	signal?: AbortSignal;
+}
+
+/** GET a JSON resource, adding the fresh-read marker and/or abort signal only when present.
+ * Keeping the plain call shape (`apiGet(path)`) preserves the normal service-worker/runtime
+ * cache path and every existing fetcher contract. */
+export function readJson<T>(path: string, options: ReadOptions): Promise<T> {
+	const init: { fresh?: boolean; signal?: AbortSignal } = {};
+	if (options.fresh) init.fresh = true;
+	if (options.signal) init.signal = options.signal;
+	return init.fresh || init.signal ? apiGet<T>(path, init) : apiGet<T>(path);
+}
+
+/** Persisting a successful server read into Dexie is optional bookkeeping: a quota/storage
+ * failure must not discard live data the server already returned. */
+export async function persistCache(write: () => Promise<void>): Promise<void> {
+	try {
+		await write();
+	} catch {
+		// Best-effort cache write — the caller still returns the live server result.
+	}
+}
 
 /**
  * Runs `request`; on a genuine network failure (anything other than an `ApiError` — that means
@@ -12,12 +41,15 @@ import { ApiError } from './client';
  */
 export async function withCacheFallback<T>(
 	request: () => Promise<T>,
-	fallback: () => Promise<T | undefined>
+	fallback: () => Promise<T | undefined>,
+	options: ReadOptions = {}
 ): Promise<T> {
 	try {
 		return await request();
 	} catch (err) {
-		if (err instanceof ApiError) throw err;
+		// A fresh reconciliation read only succeeds on a real server response — cached data would
+		// look like a successful catch-up and silently leave the screen stale.
+		if (options.fresh || err instanceof ApiError) throw err;
 		const cached = await fallback();
 		if (cached === undefined) throw err;
 		return cached;

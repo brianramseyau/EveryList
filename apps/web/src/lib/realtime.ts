@@ -1,17 +1,28 @@
 import { Transmit } from '@adonisjs/transmit-client';
-// Provably covered in isolation (run realtime.spec.ts + realtime.svelte.spec.ts alone and this
-// file reports 100%) — the same Vitest browser-mode coverage-collection artifact documented on
-// `lib/api/selected-store.ts` attributes a phantom, permanently-uninvoked function entry to this
-// import statement once merged into the full suite, not missing coverage.
-/* v8 ignore start */
-import { App } from '@capacitor/app';
-/* v8 ignore stop */
-import { Capacitor } from '@capacitor/core';
 import type { SyncEventDto } from '@everylist/shared';
 import { apiBaseUrl } from './api/base-url';
 import { getToken } from './api/token';
+import { onAppResume } from './app-lifecycle';
 
 let client: Transmit | null = null;
+
+/** Upper bound across the complete reconnect (removing the old subscription, then waiting for
+ * its replacement to connect). Transmit's `create()` polls until its EventSource is connected,
+ * which can take indefinitely on a flaky network; the fresh fetch must not be blocked behind
+ * that, and a later resume signal must not queue forever behind a stuck one. */
+const RECONNECT_WAIT_MS = 2000;
+
+// Resolves true when `promise` settles before `deadline`, false when the deadline wins. The
+// original promise is not cancelled — callers attach their own cleanup to its eventual result.
+async function settlesBefore<T>(promise: Promise<T>, deadline: number): Promise<boolean> {
+	let timeoutId!: ReturnType<typeof setTimeout>;
+	return Promise.race([
+		promise.then(() => true),
+		new Promise<boolean>((resolve) => {
+			timeoutId = setTimeout(() => resolve(false), Math.max(0, deadline - Date.now()));
+		})
+	]).finally(() => clearTimeout(timeoutId));
+}
 
 function hasWindow(): boolean {
 	return typeof window !== 'undefined';
@@ -62,24 +73,26 @@ function getClient(): Transmit | null {
 }
 
 /**
- * Subscribes to a list's Transmit channel — every member's mutation
- * broadcasts a SyncEvent here (see PLAN_00_FOUNDATIONAL_PLAN.md §8). Returns an unsubscribe
- * function; call it on component teardown.
+ * Subscribes to a list's Transmit channel — every member's mutation broadcasts a SyncEvent here
+ * (see PLAN_00_FOUNDATIONAL_PLAN.md §8). Returns an unsubscribe function; call it on component
+ * teardown.
  *
- * On native (PLAN_13_PHASE_NATIVE_APP_SHELL.md §3), iOS/Android suspend background network activity, and the SSE
- * connection underneath Transmit doesn't reliably recover on its own once the OS has torn down
- * the socket — unlike a plain browser tab, where the connection is more likely to survive or the
- * EventSource spec's own retry logic to kick back in promptly. `@capacitor/app`'s `appStateChange`
- * gives an explicit foreground signal to tear down and recreate the subscription from scratch on
- * resume, rather than relying on that.
+ * Every platform rebuilds its SSE subscription on the shared app-lifecycle resume signal
+ * (PLAN_40): iOS/Android suspend background network activity and the underlying socket does not
+ * reliably recover on its own, and an iOS home-screen PWA is suspended the same way. Rebuilding
+ * from scratch is registered with `onAppResume` before the list page's own resume listener, so
+ * lifecycle dispatch finishes the resubscribe before the page fetches its snapshot.
  */
 export function subscribeToList(
 	listId: number,
 	onEvent: (event: SyncEventDto) => void
 ): () => void {
-	const transmit = getClient();
-	if (!transmit) return () => {};
+	const client = getClient();
+	if (!client) return () => {};
+	const transmit = client;
 
+	let disposed = false;
+	let reconnectTask: Promise<void> | null = null;
 	let subscription = transmit.subscription(`list/${listId}`);
 	let offMessage = subscription.onMessage<SyncEventDto>(onEvent);
 	subscription.create().catch(() => {
@@ -87,21 +100,79 @@ export function subscribeToList(
 		// thrown error — the list still works from its last fetched state.
 	});
 
-	const appStateListener = Capacitor.isNativePlatform()
-		? App.addListener('appStateChange', ({ isActive }) => {
-				if (!isActive) return;
-				offMessage();
-				subscription.delete().catch(() => {});
-				subscription = transmit.subscription(`list/${listId}`);
-				offMessage = subscription.onMessage<SyncEventDto>(onEvent);
-				subscription.create().catch(() => {});
-			})
-		: null;
+	function trackConnected(
+		target: ReturnType<Transmit['subscription']>,
+		connected: Promise<void>
+	): Promise<void> {
+		// Clean up the socket if the page unsubscribes after create() eventually completes —
+		// including after the bounded wait has already let the refresh continue.
+		void connected.finally(() => {
+			if (disposed) target.delete().catch(() => {});
+		});
+		return connected;
+	}
+
+	function openReplacement(): Promise<void> {
+		const next = transmit.subscription(`list/${listId}`);
+		subscription = next;
+		offMessage = next.onMessage<SyncEventDto>(onEvent);
+		// create() catches its own HTTP errors and resolves without connecting; the catch here
+		// covers a rejected mock/native client and still lets the page's fresh read proceed.
+		return trackConnected(
+			next,
+			next.create().catch(() => {})
+		);
+	}
+
+	function resubscribeCached(current: ReturnType<Transmit['subscription']>): Promise<void> {
+		offMessage = current.onMessage<SyncEventDto>(onEvent);
+		// delete() can resolve without marking the subscription deleted (lost response after the
+		// server processed the unsubscribe, or a non-OK reply). Transmit keeps that object cached
+		// for the channel and create() no-ops on it, so force a fresh subscribe request instead.
+		return trackConnected(
+			current,
+			current.forceCreate().catch(() => {})
+		);
+	}
+
+	function runReconnect(): Promise<void> {
+		// Coalesce the whole removal→replacement sequence across resumes: a second resume while
+		// an earlier delete is still pending must not start another delete (the late completion
+		// of the first would evict the replacement from Transmit's channel cache).
+		if (reconnectTask) return reconnectTask;
+		const old = subscription;
+		const task = (async () => {
+			offMessage();
+			await old.delete().catch(() => {});
+			if (disposed) return;
+			// Transmit caches a channel's subscription until its delete request succeeds, so the
+			// replacement must not be looked up before removal settles. Check isDeleted: a delete
+			// that resolved without removing it (lost response / non-OK) must reuse the cached
+			// subscription via forceCreate() rather than looking up (and no-oping on) it.
+			const connected = old.isDeleted ? openReplacement() : resubscribeCached(old);
+			await connected;
+		})();
+		reconnectTask = task;
+		void task.then(() => {
+			reconnectTask = null;
+		});
+		return task;
+	}
+
+	async function reconnect(): Promise<void> {
+		// Each resume waits at most the deadline, but the shared task keeps running in the
+		// background so the next resume joins it instead of starting a competing deletion.
+		const deadline = Date.now() + RECONNECT_WAIT_MS;
+		await settlesBefore(runReconnect(), deadline);
+	}
+
+	const offResume = onAppResume(reconnect);
 
 	return () => {
+		disposed = true;
+		offResume();
 		offMessage();
 		subscription.delete().catch(() => {});
-		void appStateListener?.then((handle) => handle.remove());
 	};
 }
 
