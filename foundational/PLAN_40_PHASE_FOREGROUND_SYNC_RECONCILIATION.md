@@ -101,11 +101,12 @@ small adapter; the response to resume is identical on PWA and native.
 ### Lifecycle consumers
 
 - **`realtime.ts`** — removes the Capacitor-specific listener. Every platform resubscribes on
-  `onAppResume`; lifecycle dispatch is sequential, so reconnects never overlap. Removal of the
-  old subscription completes before looking up its replacement (Transmit caches the channel until
-  delete succeeds), within a 2s deadline across the whole swap; if deletion outlives the deadline
-  the swap finishes in the background. Failures are swallowed, and unsubscribing removes the
-  lifecycle listener and cleans up a socket whose create request was still in flight.
+  `onAppResume`. One coalesced reconnect task spans removal and replacement across resumes: a
+  second resume while the old delete is still pending joins it instead of issuing a competing
+  delete, while each resume still waits at most 2s. Removal completes before lookup; if delete
+  resolved without removing the cached subscription (lost response / non-OK), the cached object is
+  re-subscribed with `forceCreate()` rather than the no-op `create()`. Failures are swallowed, and
+  unsubscribing removes the lifecycle listener and cleans up a late socket.
 - **`offline/flush.ts`** — `startFlushLoop` registers an `onAppResume` listener that resets backoff
   and attempts a drain; `resetFlushLoopForTesting` removes it.
 - **`offline/connectivity.svelte.ts`** — pings on resume; adds `onServerReachable(listener)` fired

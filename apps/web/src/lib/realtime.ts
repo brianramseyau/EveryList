@@ -92,6 +92,7 @@ export function subscribeToList(
 	const transmit = client;
 
 	let disposed = false;
+	let reconnectTask: Promise<void> | null = null;
 	let subscription = transmit.subscription(`list/${listId}`);
 	let offMessage = subscription.onMessage<SyncEventDto>(onEvent);
 	subscription.create().catch(() => {
@@ -123,8 +124,7 @@ export function subscribeToList(
 		);
 	}
 
-	function resubscribeCached(): Promise<void> {
-		const current = subscription;
+	function resubscribeCached(current: ReturnType<Transmit['subscription']>): Promise<void> {
 		offMessage = current.onMessage<SyncEventDto>(onEvent);
 		// delete() can resolve without marking the subscription deleted (lost response after the
 		// server processed the unsubscribe, or a non-OK reply). Transmit keeps that object cached
@@ -135,31 +135,35 @@ export function subscribeToList(
 		);
 	}
 
-	function finishReconnect(): Promise<void> {
-		return subscription.isDeleted ? openReplacement() : resubscribeCached();
+	function runReconnect(): Promise<void> {
+		// Coalesce the whole removal→replacement sequence across resumes: a second resume while
+		// an earlier delete is still pending must not start another delete (the late completion
+		// of the first would evict the replacement from Transmit's channel cache).
+		if (reconnectTask) return reconnectTask;
+		const old = subscription;
+		const task = (async () => {
+			offMessage();
+			await old.delete().catch(() => {});
+			if (disposed) return;
+			// Transmit caches a channel's subscription until its delete request succeeds, so the
+			// replacement must not be looked up before removal settles. Check isDeleted: a delete
+			// that resolved without removing it (lost response / non-OK) must reuse the cached
+			// subscription via forceCreate() rather than looking up (and no-oping on) it.
+			const connected = old.isDeleted ? openReplacement() : resubscribeCached(old);
+			await connected;
+		})();
+		reconnectTask = task;
+		void task.then(() => {
+			reconnectTask = null;
+		});
+		return task;
 	}
 
 	async function reconnect(): Promise<void> {
-		// Lifecycle dispatch runs resume listeners sequentially, so this never overlaps another
-		// reconnect for the same subscription.
+		// Each resume waits at most the deadline, but the shared task keeps running in the
+		// background so the next resume joins it instead of starting a competing deletion.
 		const deadline = Date.now() + RECONNECT_WAIT_MS;
-		offMessage();
-		const removed = subscription.delete().catch(() => {});
-		const didSettle = await settlesBefore(removed, deadline);
-		if (disposed) return;
-		// Transmit caches a channel's subscription until its delete request succeeds, so the
-		// replacement must not be looked up before removal finishes — otherwise `create()`
-		// returns the already-created old subscription and a successful delete then leaves the
-		// channel unsubscribed. If removal outlives the deadline, finish the swap in the
-		// background once it settles and let the page's fresh read proceed now.
-		if (!didSettle) {
-			void removed.then(() => {
-				if (!disposed) void finishReconnect();
-			});
-			return;
-		}
-		const connected = finishReconnect();
-		await settlesBefore(connected, deadline);
+		await settlesBefore(runReconnect(), deadline);
 	}
 
 	const offResume = onAppResume(reconnect);

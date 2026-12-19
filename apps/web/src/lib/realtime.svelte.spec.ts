@@ -1,4 +1,5 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
+import type { SyncEventDto } from '@everylist/shared';
 import { Transmit } from '@adonisjs/transmit-client';
 
 const onMessage = vi.fn().mockReturnValue(vi.fn());
@@ -6,15 +7,18 @@ const create = vi.fn().mockResolvedValue(undefined);
 const forceCreate = vi.fn().mockResolvedValue(undefined);
 const del = vi.fn();
 let subscriptionDeleted = false;
-const subscription = vi.fn().mockImplementation(() => ({
-	get isDeleted() {
-		return subscriptionDeleted;
-	},
-	onMessage,
-	create,
-	delete: del,
-	forceCreate
-}));
+function sharedSubscription() {
+	return {
+		get isDeleted() {
+			return subscriptionDeleted;
+		},
+		onMessage,
+		create,
+		delete: del,
+		forceCreate
+	};
+}
+const subscription = vi.fn().mockImplementation(sharedSubscription);
 const close = vi.fn();
 let capturedOptions:
 	| { beforeSubscribe: (request: { headers: { set: (k: string, v: string) => void } }) => void }
@@ -51,6 +55,8 @@ describe('realtime', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
 		subscriptionDeleted = false;
+		subscription.mockReset();
+		subscription.mockImplementation(sharedSubscription);
 		del.mockImplementation(async () => {
 			subscriptionDeleted = true;
 		});
@@ -321,6 +327,91 @@ describe('realtime', () => {
 
 		expect(subscription).toHaveBeenCalledTimes(2);
 		expect(create).toHaveBeenCalledTimes(2);
+		vi.useRealTimers();
+	});
+
+	it('coalesces pending deletions across resumes so a late removal still delivers messages', async () => {
+		vi.useFakeTimers();
+		let finishLateDelete!: () => void;
+		let cached: FakeSubscription | null = null;
+		type FakeSubscription = {
+			readonly isDeleted: boolean;
+			create: ReturnType<typeof vi.fn>;
+			forceCreate: ReturnType<typeof vi.fn>;
+			delete: ReturnType<typeof vi.fn>;
+			onMessage: (handler: (event: SyncEventDto) => void) => () => void;
+			dispatch: (event: SyncEventDto) => void;
+		};
+		function makeFakeSubscription(waitForDelete: boolean): FakeSubscription {
+			let deleted = false;
+			const handlers = new Set<(event: SyncEventDto) => void>();
+			const fake: FakeSubscription = {
+				get isDeleted() {
+					return deleted;
+				},
+				create: vi.fn(async () => {}),
+				forceCreate: vi.fn(async () => {}),
+				delete: vi.fn(async () => {
+					if (waitForDelete) {
+						await new Promise<void>((resolve) => {
+							finishLateDelete = resolve;
+						});
+					}
+					deleted = true;
+					if (cached === fake) cached = null;
+				}),
+				onMessage: (handler) => {
+					handlers.add(handler);
+					return () => handlers.delete(handler);
+				},
+				dispatch: (event) => {
+					for (const handler of handlers) handler(event);
+				}
+			};
+			return fake;
+		}
+		const first = makeFakeSubscription(true);
+		cached = first;
+		subscription.mockImplementation(() => {
+			if (!cached) cached = makeFakeSubscription(false);
+			return cached;
+		});
+		const onEvent = vi.fn();
+		subscribeToList(1, onEvent);
+
+		// First resume hits its deadline while the old subscription's delete is still pending.
+		setHidden(true);
+		setHidden(false);
+		const firstResume = flushAppLifecycleForTesting();
+		await vi.advanceTimersByTimeAsync(2000);
+		await firstResume;
+		expect(first.delete).toHaveBeenCalledTimes(1);
+		expect(subscription).toHaveBeenCalledTimes(1);
+
+		// A second resume joins the pending removal instead of deleting the cached channel again.
+		setHidden(true);
+		setHidden(false);
+		const secondResume = flushAppLifecycleForTesting();
+		await vi.advanceTimersByTimeAsync(2000);
+		await secondResume;
+		expect(first.delete).toHaveBeenCalledTimes(1);
+		expect(subscription).toHaveBeenCalledTimes(1);
+
+		// The late delete completes, then the replacement is opened and receives live messages.
+		finishLateDelete();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(subscription).toHaveBeenCalledTimes(2);
+		expect(cached).not.toBe(first);
+		expect(cached?.create).toHaveBeenCalledTimes(1);
+		const event = {
+			entityType: 'item',
+			entityId: 1,
+			op: 'create',
+			payload: null,
+			version: 1
+		} as SyncEventDto;
+		cached!.dispatch(event);
+		expect(onEvent).toHaveBeenCalledWith(event);
 		vi.useRealTimers();
 	});
 
