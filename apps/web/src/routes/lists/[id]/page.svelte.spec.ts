@@ -1420,7 +1420,7 @@ describe('List detail +page.svelte', () => {
 		await page.getByRole('button', { name: 'Corner Shop' }).click();
 
 		expect(setSelectedStoreSettings).toHaveBeenCalledWith(1, { storeId: 20, filter: 'store' });
-		expect(fetchStoreCategoryOrder).toHaveBeenCalledWith(20, { fresh: false });
+		expect(fetchStoreCategoryOrder).toHaveBeenCalledWith(20);
 		await expect.element(page.getByRole('button', { name: 'Corner Shop' })).not.toBeInTheDocument();
 	});
 
