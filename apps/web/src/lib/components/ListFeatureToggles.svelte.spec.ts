@@ -19,9 +19,9 @@ describe('ListFeatureToggles.svelte', () => {
 		await expect.element(page.getByRole('checkbox', { name: 'Deadlines' })).not.toBeChecked();
 		const rowTap = page.getByRole('checkbox', { name: /Tap row to check items off/ });
 		await expect.element(rowTap).not.toBeChecked();
-		await expect
-			.element(page.getByText('When off, only the checkbox checks items off.'))
-			.toBeInTheDocument();
+		const helper = page.getByText('When off, only the checkbox checks items off.');
+		await expect.element(helper).toBeInTheDocument();
+		expect(rowTap.element().getAttribute('aria-describedby')).toBe(helper.element().id);
 	});
 
 	it('calls onToggle with the field name when a top-level toggle is clicked', async () => {
