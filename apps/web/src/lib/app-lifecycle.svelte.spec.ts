@@ -38,6 +38,7 @@ describe('app-lifecycle', () => {
 	});
 
 	afterEach(() => {
+		vi.useRealTimers();
 		resetAppLifecycleForTesting();
 		Object.defineProperty(document, 'hidden', { value: false, configurable: true });
 		vi.clearAllMocks();
@@ -133,6 +134,23 @@ describe('app-lifecycle', () => {
 		await flushAppLifecycleForTesting();
 
 		expect(order).toEqual(['first-start', 'first-end', 'second']);
+	});
+
+	it('bounds a listener that never settles so later resume work still runs', async () => {
+		vi.useFakeTimers();
+		const later = vi.fn();
+		onAppResume(() => new Promise<void>(() => {}));
+		onAppResume(later);
+
+		setHidden(true);
+		setHidden(false);
+		await vi.advanceTimersByTimeAsync(0);
+		expect(later).not.toHaveBeenCalled();
+
+		await vi.advanceTimersByTimeAsync(10_000);
+		await flushAppLifecycleForTesting();
+
+		expect(later).toHaveBeenCalledTimes(1);
 	});
 
 	it('continues to later listeners when an earlier one throws', async () => {

@@ -140,8 +140,14 @@ export async function apiFetch<T = unknown>(
  * by cached JSON. Same-origin in the PWA; harmless on native, where no service worker runs. */
 export const FRESH_READ_HEADER = 'X-Everylist-Fresh';
 
-export function apiGet<T>(path: string, options: { fresh?: boolean } = {}): Promise<T> {
-	return apiFetch<T>(path, options.fresh ? { headers: { [FRESH_READ_HEADER]: '1' } } : {});
+export function apiGet<T>(
+	path: string,
+	options: { fresh?: boolean; signal?: AbortSignal } = {}
+): Promise<T> {
+	const init: RequestInit = {};
+	if (options.fresh) init.headers = { [FRESH_READ_HEADER]: '1' };
+	if (options.signal) init.signal = options.signal;
+	return apiFetch<T>(path, init);
 }
 
 export function apiPost<T>(path: string, json?: unknown): Promise<T> {

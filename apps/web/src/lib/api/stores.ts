@@ -10,7 +10,7 @@ import {
 // attribution once merged into the full suite (see $lib/offline/flush.ts and sync-queue.ts).
 /* v8 ignore start */
 import { getDb } from '$lib/offline/db';
-import { readJson, withCacheFallback, type ReadOptions } from './cache-fallback';
+import { persistCache, readJson, withCacheFallback, type ReadOptions } from './cache-fallback';
 /* v8 ignore stop */
 
 export type { StoreCategoryOrderDto };
@@ -30,13 +30,14 @@ export async function fetchStores(listId: number, options: ReadOptions = {}): Pr
 			const stores = await readJson<StoreDto[]>(`/api/v1/lists/${listId}/stores`, options);
 			// Cache the server's copies into Dexie so a later offline edit can read the row's
 			// `version` for its `expectedVersion` — see fetchItems in items.ts for the full rationale.
-			const db = getDb();
-			if (db) {
+			await persistCache(async () => {
+				const db = getDb();
+				if (!db) return;
 				const ids = stores.map((store) => store.id);
 				const existing = await db.stores.bulkGet(ids);
 				const toPut = stores.filter((_store, index) => !existing[index]?._dirty);
 				if (toPut.length > 0) await db.stores.bulkPut(toPut);
-			}
+			});
 			return stores;
 		},
 		getCachedStores,
@@ -138,14 +139,15 @@ export function fetchStoreCategoryOrder(
 				`/api/v1/stores/${storeId}/categories`,
 				options
 			);
-			const db = getDb();
-			if (db) {
+			await persistCache(async () => {
+				const db = getDb();
+				if (!db) return;
 				const existing = await db.storeCategoryOrders.bulkGet(
 					rows.map((row) => [row.storeId, row.categoryId] as [number, number])
 				);
 				const toPut = rows.filter((_row, index) => !existing[index]?._dirty);
 				if (toPut.length > 0) await db.storeCategoryOrders.bulkPut(toPut);
-			}
+			});
 			return rows;
 		},
 		async () => {

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ApiError } from './client';
-import { withCacheFallback } from './cache-fallback';
+import { persistCache, withCacheFallback } from './cache-fallback';
 
 describe('withCacheFallback', () => {
 	it('returns the request result and never calls fallback on success', async () => {
@@ -50,5 +50,11 @@ describe('withCacheFallback', () => {
 				async () => undefined
 			)
 		).rejects.toBe(networkError);
+	});
+
+	it('swallows optional cache persistence failures so live server data still wins', async () => {
+		await expect(
+			persistCache(() => Promise.reject(new Error('quota exceeded')))
+		).resolves.toBeUndefined();
 	});
 });

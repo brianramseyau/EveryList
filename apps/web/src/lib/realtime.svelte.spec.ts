@@ -181,7 +181,7 @@ describe('realtime', () => {
 
 		setHidden(true);
 		setHidden(false);
-		await Promise.resolve();
+		await new Promise((resolve) => setTimeout(resolve, 0));
 		unsubscribe();
 		del.mockRejectedValueOnce(new Error('late cleanup failed'));
 		resolveCreate();
@@ -208,6 +208,109 @@ describe('realtime', () => {
 		await dispatch;
 
 		expect(later).toHaveBeenCalledTimes(1);
+		vi.useRealTimers();
+	});
+
+	it('waits for the old subscription removal before looking up its replacement', async () => {
+		let finishDelete!: () => void;
+		del.mockImplementationOnce(
+			() =>
+				new Promise<void>((resolve) => {
+					finishDelete = resolve;
+				})
+		);
+		const later = vi.fn();
+		subscribeToList(1, vi.fn());
+		onAppResume(later);
+
+		setHidden(true);
+		setHidden(false);
+		const dispatch = flushAppLifecycleForTesting();
+		await new Promise((resolve) => setTimeout(resolve, 0));
+
+		expect(subscription).toHaveBeenCalledTimes(1);
+		expect(later).not.toHaveBeenCalled();
+
+		finishDelete();
+		await dispatch;
+
+		expect(subscription).toHaveBeenCalledTimes(2);
+		expect(create).toHaveBeenCalledTimes(2);
+		expect(later).toHaveBeenCalledTimes(1);
+	});
+
+	it('finishes replacing the subscription after deletion outlives the reconnect deadline', async () => {
+		vi.useFakeTimers();
+		let finishDelete!: () => void;
+		del.mockImplementationOnce(
+			() =>
+				new Promise<void>((resolve) => {
+					finishDelete = resolve;
+				})
+		);
+		const later = vi.fn();
+		subscribeToList(1, vi.fn());
+		onAppResume(later);
+
+		setHidden(true);
+		setHidden(false);
+		const dispatch = flushAppLifecycleForTesting();
+		await vi.advanceTimersByTimeAsync(2000);
+		await dispatch;
+
+		expect(later).toHaveBeenCalledTimes(1);
+		expect(subscription).toHaveBeenCalledTimes(1);
+
+		finishDelete();
+		await vi.advanceTimersByTimeAsync(0);
+
+		expect(subscription).toHaveBeenCalledTimes(2);
+		expect(create).toHaveBeenCalledTimes(2);
+		vi.useRealTimers();
+	});
+
+	it('does not replace a subscription unsubscribed while its old removal is still pending', async () => {
+		let finishDelete!: () => void;
+		del.mockImplementationOnce(
+			() =>
+				new Promise<void>((resolve) => {
+					finishDelete = resolve;
+				})
+		);
+		const unsubscribe = subscribeToList(1, vi.fn());
+
+		setHidden(true);
+		setHidden(false);
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		unsubscribe();
+		finishDelete();
+		await new Promise((resolve) => setTimeout(resolve, 0));
+
+		expect(subscription).toHaveBeenCalledTimes(1);
+	});
+
+	it('does not replace a subscription unsubscribed while removal outlives the deadline', async () => {
+		vi.useFakeTimers();
+		let finishDelete!: () => void;
+		del.mockImplementationOnce(
+			() =>
+				new Promise<void>((resolve) => {
+					finishDelete = resolve;
+				})
+		);
+		const unsubscribe = subscribeToList(1, vi.fn());
+		onAppResume(() => {});
+
+		setHidden(true);
+		setHidden(false);
+		const dispatch = flushAppLifecycleForTesting();
+		await vi.advanceTimersByTimeAsync(2000);
+		await dispatch;
+		unsubscribe();
+		finishDelete();
+		await vi.advanceTimersByTimeAsync(0);
+
+		expect(subscription).toHaveBeenCalledTimes(1);
 		vi.useRealTimers();
 	});
 });

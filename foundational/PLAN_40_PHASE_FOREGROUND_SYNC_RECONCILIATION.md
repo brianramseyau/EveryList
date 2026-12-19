@@ -36,18 +36,24 @@ small adapter; the response to resume is identical on PWA and native.
 - **Resume listeners run in registration order and are awaited sequentially.** Realtime registers
   its resubscribe listener when the page subscribes; the page registers its refresh listener
   immediately afterwards. That makes “rebuild the SSE subscription, then fetch the snapshot”
-  deterministic without coupling the page to realtime internals. The socket wait is bounded (2s):
-  a subscription that is slow to connect must not block the fresh fetch or later resume signals.
-- **Reconciliation requires a real server response.** A shared fresh-read option bypasses both
-  the Workbox runtime cache (via a request header the service worker route excludes) and the
-  Dexie `withCacheFallback` fallback. Initial paint may still use cached data; only a successful
-  fresh read clears the “needs reconciliation” state.
+  deterministic without coupling the page to realtime internals. The complete socket rebuild
+  (remove old, look up replacement, connect) is bounded at 2s, and every awaited resume listener
+  has a 10s backstop deadline so one stuck request cannot block later resume signals.
+- **Reconciliation requires a real server response.** A shared fresh-read option bypasses the
+  Workbox runtime cache (via a header the cache plugin refuses to satisfy from cache, while still
+  updating the cache on success) and the Dexie `withCacheFallback` fallback. Optional cache-write
+  failures after a successful server read never discard that live data. Initial paint may still
+  use cached data; a non-fresh initial success arms a retry and only a successful fresh read
+  clears the “needs reconciliation” state.
 - **A failed fresh read is silent and retried.** Keep the current screen, show no error banner,
   and retry when the connectivity monitor next reports the server reachable (its existing 30s
-  ping, the browser `online` event and resume-triggered ping are the triggers).
-- **One in-flight refresh at a time.** The list page serialises `loadAll` calls, coalescing
-  requests that arrive while one is running into one follow-up pass. An older response can never
-  overwrite a newer one.
+  ping, the browser `online` event and resume-triggered ping are the triggers). The shared load
+  path records both failure and success, so a superseded success cannot clear a newer failure's
+  retry.
+- **Latest-trigger-wins refresh with cancellation.** The list page does not queue behind a stuck
+  `loadAll`: each trigger aborts the previous request and starts a new generation. Each load has
+  an 8s deadline, stale generations never apply state or touch the retry flag, and leaving the
+  page aborts the active request so the awaited resume work settles immediately.
 - **The same resume signal drives the other offline machinery**: the flush loop attempts a drain
   and the background cache warmer runs on PWA and native alike. Connectivity also pings on resume
   and exposes a server-reachable listener.
@@ -66,8 +72,8 @@ small adapter; the response to resume is identical on PWA and native.
   adapter based on `Capacitor.isNativePlatform()`. `onAppResume` / `onAppBackground` auto-start it
   so unit tests and any page work with or without the root layout.
 - `onAppResume(listener: () => void | Promise<void>)` — returns an unsubscribe function. Dispatch
-  is serialised and awaits each listener; listener failures are swallowed so one broken consumer
-  cannot block the rest.
+  is serialised and awaits each listener with a 10s deadline; failures are swallowed so one
+  broken or stuck consumer cannot block the rest.
 - `onAppBackground(listener: () => void)` — synchronous; used for passcode re-lock.
 - Web adapter: hidden/pagehide sets inactive and emits background; visible/pageshow/focus emits
   resume only after the app was inactive. Initial load does not emit resume. `pageshow` handles
@@ -78,24 +84,28 @@ small adapter; the response to resume is identical on PWA and native.
 
 ### Fresh reads
 
-- `api/client.ts`: `apiGet(path, { fresh?: boolean })` adds `X-Everylist-Fresh: 1` when fresh.
+- `api/client.ts`: `apiGet(path, { fresh?: boolean, signal?: AbortSignal })` adds
+  `X-Everylist-Fresh: 1` when fresh and forwards cancellation signals.
 - `pwa.config.mjs`: the `/api/v1/` GET runtime-cache route's `cachedResponseWillBeUsed` plugin
   refuses cached responses for requests carrying that header, so a fresh read must reach the
   server. It still flows through NetworkFirst's cache put on success, keeping `api-get-cache` in
   step with the newer snapshot the fresh read wrote to Dexie (otherwise a later offline revisit
   could let an older SW-cached response overwrite the fresh Dexie rows).
-- `api/cache-fallback.ts`: `ReadOptions { fresh?: boolean }`; `withCacheFallback` rethrows on a
-  network failure when `fresh` is true instead of falling back to Dexie.
-- List-detail fetchers accept `ReadOptions` and forward `fresh`:
+- `api/cache-fallback.ts`: `ReadOptions { fresh?: boolean; signal?: AbortSignal }`;
+  `withCacheFallback` rethrows on a network failure when `fresh` is true instead of falling back
+  to Dexie; `persistCache` swallows optional Dexie write failures so live server rows still return.
+- List-detail fetchers accept `ReadOptions` and forward `fresh`/`signal`:
   `fetchList`, `fetchCategories`, `fetchItems`, `fetchStores`, `fetchStoreCategoryOrder`.
   Other fetchers can adopt the same option as their screens move to resume refresh.
 
 ### Lifecycle consumers
 
 - **`realtime.ts`** — removes the Capacitor-specific listener. Every platform resubscribes on
-  `onAppResume`; lifecycle dispatch is sequential, so reconnects never overlap. Failures are
-  swallowed, and unsubscribing removes the lifecycle listener and cleans up a socket whose create
-  request was still in flight.
+  `onAppResume`; lifecycle dispatch is sequential, so reconnects never overlap. Removal of the
+  old subscription completes before looking up its replacement (Transmit caches the channel until
+  delete succeeds), within a 2s deadline across the whole swap; if deletion outlives the deadline
+  the swap finishes in the background. Failures are swallowed, and unsubscribing removes the
+  lifecycle listener and cleans up a socket whose create request was still in flight.
 - **`offline/flush.ts`** — `startFlushLoop` registers an `onAppResume` listener that resets backoff
   and attempts a drain; `resetFlushLoopForTesting` removes it.
 - **`offline/connectivity.svelte.ts`** — pings on resume; adds `onServerReachable(listener)` fired
@@ -110,14 +120,15 @@ small adapter; the response to resume is identical on PWA and native.
 - Replace the direct `visibilitychange` passcode listener with `onAppBackground`.
 - Keep the realtime subscription handle; `subscribeToList`'s lifecycle listener (registered first)
   rebuilds the socket before the page's resume listener runs.
-- Page resume listener:
-  1. run `loadAll({ fresh: true, silent: true })` (which is awaited inside the lifecycle
-     dispatch, after the realtime resubscribe listener);
-  2. on failure, set `needsFreshRefresh`; clear it on any successful fresh refresh.
+- Page resume listener runs `refreshFromServer({ silent: true })` after the realtime resubscribe
+  listener; executeLoad itself records success (fresh clears the retry, non-fresh arms it) and
+  failure (arms the retry).
 - Subscribe to `onServerReachable` while mounted: if `needsFreshRefresh`, retry the silent fresh
   refresh; unsubscribe on destroy.
-- `loadAll` becomes single-flight/coalesced and returns whether the server refresh succeeded.
-  Initial mount may use cache fallback (`fresh: false`); all post-mount refreshes use fresh reads.
+- `loadAll` is latest-trigger-wins with an AbortController and 8s deadline. A new load aborts the
+  previous one and bumps the generation; stale responses/rejections are discarded before applying
+  state or touching the retry flag. Leaving the page aborts the active load. Initial mount may use
+  cache fallback (`fresh: false`); all post-mount refreshes use fresh reads.
 - On initial launch while offline, the page still paints from cache and marks itself as needing a
   fresh refresh; the first successful ping or next resume reconciles it.
 
@@ -138,8 +149,10 @@ small adapter; the response to resume is identical on PWA and native.
 - Flush loop: resume resets backoff and attempts a flush.
 - List page spec: visible resume triggers a silent fresh refresh and shows the newly added item;
   hidden does not refresh; failed fresh read keeps the screen and shows no error, then retries
-  when the server-reachable listener fires; a successful refresh does not retry; passcode
-  re-lock still works through the shared background signal; initial mount remains cache-first.
+  when the server-reachable listener fires; a successful refresh does not retry; superseded
+  loads are aborted, their stale success/rejection ignored, and an 8s deadline aborts a stuck
+  refresh; unmount aborts in-flight work; cache-first initial loads reconcile on the next ping;
+  passcode re-lock still works through the shared background signal.
 
 ## Manual verification
 

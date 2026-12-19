@@ -288,6 +288,17 @@ describe('apiGet/apiPost/apiPatch/apiDelete', () => {
 		expect(new Headers(init.headers).get('X-Everylist-Fresh')).toBe('1');
 	});
 
+	it('apiGet forwards an abort signal', async () => {
+		const fetchMock = vi.fn().mockResolvedValue(jsonResponse(200, { data: [] }));
+		vi.stubGlobal('fetch', fetchMock);
+		const controller = new AbortController();
+
+		await apiGet('/api/v1/lists/1/items', { signal: controller.signal });
+
+		const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+		expect(init.signal).toBe(controller.signal);
+	});
+
 	it('apiPost sends a JSON-encoded body and Content-Type header', async () => {
 		const fetchMock = vi.fn().mockResolvedValue(jsonResponse(200, { data: {} }));
 		vi.stubGlobal('fetch', fetchMock);

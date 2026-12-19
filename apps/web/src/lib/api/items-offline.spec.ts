@@ -903,6 +903,20 @@ describe('fetchItems (cache hydration)', () => {
 		expect(vi.mocked(apiGet)).toHaveBeenLastCalledWith('/api/v1/lists/1/items', { fresh: true });
 	});
 
+	it('returns the live server rows even when optional Dexie caching fails', async () => {
+		const db = getDb()!;
+		vi.spyOn(db.items, 'bulkPut').mockRejectedValueOnce(new Error('quota exceeded'));
+		vi.mocked(apiGet).mockResolvedValue([
+			{ id: 9, listId: 1, name: 'Bread', sortOrder: 1, version: 2 }
+		]);
+
+		const result = await fetchItems(1, { fresh: true });
+
+		expect(result).toEqual([
+			expect.objectContaining({ id: 9, listId: 1, name: 'Bread', version: 2 })
+		]);
+	});
+
 	it('rethrows an ApiError without falling back to cache', async () => {
 		await getDb()!.items.put({
 			id: 8,

@@ -13,6 +13,11 @@ let backgrounded = false;
 let teardown: (() => void) | null = null;
 let resumeDispatch: Promise<void> = Promise.resolve();
 
+/** Backstop deadline for any awaited resume listener: a stuck request must not hold every later
+ * foreground transition behind it. The page's own bounded load and realtime's bounded reconnect
+ * normally finish well before this. */
+const RESUME_LISTENER_TIMEOUT_MS = 10_000;
+
 function notifyBackground() {
 	for (const listener of [...backgroundListeners]) listener();
 }
@@ -34,10 +39,18 @@ function becomeActive() {
 	// the authoritative fetch starts. A throwing listener must not block the rest.
 	resumeDispatch = resumeDispatch.then(async () => {
 		for (const listener of [...resumeListeners]) {
+			let timeoutId!: ReturnType<typeof setTimeout>;
 			try {
-				await listener();
+				await Promise.race([
+					Promise.resolve().then(listener),
+					new Promise<void>((resolve) => {
+						timeoutId = setTimeout(resolve, RESUME_LISTENER_TIMEOUT_MS);
+					})
+				]);
 			} catch {
 				// Isolated — each consumer owns its own failure handling.
+			} finally {
+				clearTimeout(timeoutId);
 			}
 		}
 	});

@@ -5,13 +5,28 @@ import { ApiError, apiGet } from './client';
  * service worker cache). Initial paint/revisit reads omit it and keep the offline fallback. */
 export interface ReadOptions {
 	fresh?: boolean;
+	/** Cancels the in-flight request (used by the list page's bounded, superseding loads). */
+	signal?: AbortSignal;
 }
 
-/** GET a JSON resource, adding the fresh-read marker only for reconciliation reads. Keeping the
- * non-fresh call shape identical (`apiGet(path)`) preserves the normal service-worker/runtime
+/** GET a JSON resource, adding the fresh-read marker and/or abort signal only when present.
+ * Keeping the plain call shape (`apiGet(path)`) preserves the normal service-worker/runtime
  * cache path and every existing fetcher contract. */
 export function readJson<T>(path: string, options: ReadOptions): Promise<T> {
-	return options.fresh ? apiGet<T>(path, { fresh: true }) : apiGet<T>(path);
+	const init: { fresh?: boolean; signal?: AbortSignal } = {};
+	if (options.fresh) init.fresh = true;
+	if (options.signal) init.signal = options.signal;
+	return init.fresh || init.signal ? apiGet<T>(path, init) : apiGet<T>(path);
+}
+
+/** Persisting a successful server read into Dexie is optional bookkeeping: a quota/storage
+ * failure must not discard live data the server already returned. */
+export async function persistCache(write: () => Promise<void>): Promise<void> {
+	try {
+		await write();
+	} catch {
+		// Best-effort cache write — the caller still returns the live server result.
+	}
 }
 
 /**

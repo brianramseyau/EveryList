@@ -6,11 +6,23 @@ import { onAppResume } from './app-lifecycle';
 
 let client: Transmit | null = null;
 
-/** Upper bound on waiting for a rebuilt subscription to be accepted before the list page's
- * resume refresh is allowed to proceed. Transmit's `create()` polls until its EventSource is
- * connected, which can take indefinitely on a flaky network; the fresh fetch must not be blocked
- * behind that, and a later resume signal must not queue forever behind a stuck one. */
+/** Upper bound across the complete reconnect (removing the old subscription, then waiting for
+ * its replacement to connect). Transmit's `create()` polls until its EventSource is connected,
+ * which can take indefinitely on a flaky network; the fresh fetch must not be blocked behind
+ * that, and a later resume signal must not queue forever behind a stuck one. */
 const RECONNECT_WAIT_MS = 2000;
+
+// Resolves true when `promise` settles before `deadline`, false when the deadline wins. The
+// original promise is not cancelled — callers attach their own cleanup to its eventual result.
+async function settlesBefore<T>(promise: Promise<T>, deadline: number): Promise<boolean> {
+	let timeoutId!: ReturnType<typeof setTimeout>;
+	return Promise.race([
+		promise.then(() => true),
+		new Promise<boolean>((resolve) => {
+			timeoutId = setTimeout(() => resolve(false), Math.max(0, deadline - Date.now()));
+		})
+	]).finally(() => clearTimeout(timeoutId));
+}
 
 function hasWindow(): boolean {
 	return typeof window !== 'undefined';
@@ -87,30 +99,42 @@ export function subscribeToList(
 		// thrown error — the list still works from its last fetched state.
 	});
 
-	async function reconnect(): Promise<void> {
-		// Lifecycle dispatch runs resume listeners sequentially, so this never overlaps another
-		// reconnect for the same subscription.
-		offMessage();
-		subscription.delete().catch(() => {});
+	function openReplacement(): Promise<void> {
 		const next = transmit.subscription(`list/${listId}`);
 		subscription = next;
 		offMessage = next.onMessage<SyncEventDto>(onEvent);
-		// create() catches its own HTTP errors and resolves without connecting; the try/catch
-		// here covers a rejected mock/native client and still lets the page's fresh read proceed.
+		// create() catches its own HTTP errors and resolves without connecting; the catch here
+		// covers a rejected mock/native client and still lets the page's fresh read proceed.
 		const connected = next.create().catch(() => {});
 		// Clean up the socket if the page unsubscribes after create() eventually completes —
-		// including after the bounded wait below has already let the refresh continue.
+		// including after the bounded wait has already let the refresh continue.
 		void connected.finally(() => {
 			if (disposed) next.delete().catch(() => {});
 		});
-		let timeoutId!: ReturnType<typeof setTimeout>;
-		await Promise.race([
-			connected,
-			new Promise<void>((resolve) => {
-				timeoutId = setTimeout(resolve, RECONNECT_WAIT_MS);
-			})
-		]);
-		clearTimeout(timeoutId);
+		return connected;
+	}
+
+	async function reconnect(): Promise<void> {
+		// Lifecycle dispatch runs resume listeners sequentially, so this never overlaps another
+		// reconnect for the same subscription.
+		const deadline = Date.now() + RECONNECT_WAIT_MS;
+		offMessage();
+		const removed = subscription.delete().catch(() => {});
+		const didRemove = await settlesBefore(removed, deadline);
+		if (disposed) return;
+		// Transmit caches a channel's subscription until its delete request succeeds, so the
+		// replacement must not be looked up before removal finishes — otherwise `create()`
+		// returns the already-created old subscription and the successful delete then leaves
+		// the channel unsubscribed. If removal outlives the deadline, finish the swap in the
+		// background once it settles and let the page's fresh read proceed now.
+		if (!didRemove) {
+			void removed.then(() => {
+				if (!disposed) openReplacement();
+			});
+			return;
+		}
+		const connected = openReplacement();
+		await settlesBefore(connected, deadline);
 	}
 
 	const offResume = onAppResume(reconnect);

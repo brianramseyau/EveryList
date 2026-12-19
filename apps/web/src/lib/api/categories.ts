@@ -5,7 +5,7 @@ import { offlineCreate, offlineMutate, offlineReorder } from '$lib/offline/sync-
 // attribution once merged into the full suite (see $lib/offline/flush.ts and sync-queue.ts).
 /* v8 ignore start */
 import { getDb } from '$lib/offline/db';
-import { readJson, withCacheFallback, type ReadOptions } from './cache-fallback';
+import { persistCache, readJson, withCacheFallback, type ReadOptions } from './cache-fallback';
 /* v8 ignore stop */
 
 /** This list's cached categories — see `getCachedItems` in items.ts for why an instant,
@@ -31,13 +31,14 @@ export async function fetchCategories(
 			);
 			// Cache the server's copies into Dexie so a later offline edit can read the row's
 			// `version` for its `expectedVersion` — see fetchItems in items.ts for the full rationale.
-			const db = getDb();
-			if (db) {
+			await persistCache(async () => {
+				const db = getDb();
+				if (!db) return;
 				const ids = categories.map((category) => category.id);
 				const existing = await db.categories.bulkGet(ids);
 				const toPut = categories.filter((_category, index) => !existing[index]?._dirty);
 				if (toPut.length > 0) await db.categories.bulkPut(toPut);
-			}
+			});
 			return categories;
 		},
 		() => getCachedCategories(listId),

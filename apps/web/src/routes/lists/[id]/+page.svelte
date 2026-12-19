@@ -390,61 +390,44 @@
 
 	type LoadOptions = { fresh?: boolean; silent?: boolean };
 	type NormalizedLoadOptions = { fresh: boolean; silent: boolean };
-	let activeLoad: Promise<boolean> | null = null;
-	let pendingLoad: {
-		options: NormalizedLoadOptions;
-		waiters: Array<(ok: boolean) => void>;
-	} | null = null;
-	// Set when a resume/connectivity reconciliation could not reach the server; cleared by any
-	// successful fresh refresh. The connectivity monitor's next successful ping retries it.
+	const LOAD_TIMEOUT_MS = 8000;
+	let loadGeneration = 0;
+	let activeLoadController: AbortController | null = null;
+	// Set when a load failed OR when the cache-first initial paint completed (so an offline/SW
+	// fallback gets reconciled when connectivity returns); cleared only by a current successful
+	// fresh read. The connectivity monitor's next successful ping retries it.
 	let needsFreshRefresh = false;
 
-	function startLoad(options: NormalizedLoadOptions): Promise<boolean> {
-		const run = executeLoad(options).finally(() => {
-			activeLoad = null;
-			const next = pendingLoad;
-			pendingLoad = null;
-			if (next) {
-				void startLoad(next.options).then((ok) => {
-					for (const resolve of next.waiters) resolve(ok);
-				});
-			}
-		});
-		activeLoad = run;
-		return run;
-	}
-
-	/** Single-flight/coalesced load: a call made while one is already running queues one
-	 * follow-up pass (instead of racing it and letting an older response land last) and resolves
-	 * with that follow-up's outcome. */
+	/** Latest-trigger-wins load: a new call aborts the previous request and increments the
+	 * generation, so a slow/discarded response can neither hold the queue nor overwrite newer
+	 * state. Each load also has its own deadline, so nothing can block recovery indefinitely. */
 	function loadAll(options: LoadOptions): Promise<boolean> {
-		const normalized: NormalizedLoadOptions = {
-			fresh: options.fresh === true,
-			silent: options.silent === true
-		};
-		if (!activeLoad) return startLoad(normalized);
-		if (!pendingLoad) {
-			pendingLoad = { options: normalized, waiters: [] };
-		} else {
-			// Any call queued behind an in-flight load is a post-mount refresh (the cache-first
-			// initial mount is always the first call), so the follow-up is always a fresh read.
-			pendingLoad.options = {
-				fresh: true,
-				silent: pendingLoad.options.silent && normalized.silent
-			};
-		}
-		return new Promise((resolve) => pendingLoad!.waiters.push(resolve));
+		const generation = ++loadGeneration;
+		activeLoadController?.abort();
+		const controller = new AbortController();
+		activeLoadController = controller;
+		const timeoutId = setTimeout(() => controller.abort(), LOAD_TIMEOUT_MS);
+		return executeLoad(
+			{ fresh: options.fresh === true, silent: options.silent === true },
+			generation,
+			controller.signal
+		).finally(() => {
+			clearTimeout(timeoutId);
+			if (generation === loadGeneration) activeLoadController = null;
+		});
 	}
 
-	/** Fresh reconciliation read: bypasses cache fallbacks on every platform and clears the
-	 * pending-retry flag once the server answers. */
-	async function refreshFromServer(options: { silent?: boolean } = {}): Promise<boolean> {
-		const ok = await loadAll({ fresh: true, silent: options.silent === true });
-		if (ok) needsFreshRefresh = false;
-		return ok;
+	/** Fresh reconciliation read: bypasses cache fallbacks on every platform. Failure/success
+	 * bookkeeping lives in executeLoad so a superseded or failing refresh stays armed for retry. */
+	function refreshFromServer(options: { silent?: boolean } = {}): Promise<boolean> {
+		return loadAll({ fresh: true, silent: options.silent === true });
 	}
 
-	async function executeLoad(options: NormalizedLoadOptions): Promise<boolean> {
+	async function executeLoad(
+		options: NormalizedLoadOptions,
+		generation: number,
+		signal: AbortSignal
+	): Promise<boolean> {
 		// Fired immediately, ahead of everything else below — it only needs
 		// `listId`, not any of the data those other fetches return, so there's
 		// no reason to make it wait behind them. Warms the read-only
@@ -474,6 +457,7 @@
 				getCachedItems(listId),
 				getCachedStores()
 			]);
+			if (generation !== loadGeneration) return false;
 			if (cachedList) {
 				// getCachedCategories/getCachedItems/getCachedStores can only resolve
 				// `undefined` when getDb() has no IndexedDB to hand back — the same gate
@@ -493,12 +477,32 @@
 			}
 		}
 		try {
-			[list, categories, items, stores] = await Promise.all([
-				fetchList(listId, { fresh: options.fresh }),
-				fetchCategories(listId, { fresh: options.fresh }),
-				fetchItems(listId, { fresh: options.fresh }),
-				fetchStores(listId, { fresh: options.fresh })
+			const [nextList, nextCategories, nextItems, nextStores] = await Promise.all([
+				fetchList(listId, { fresh: options.fresh, signal }),
+				fetchCategories(listId, { fresh: options.fresh, signal }),
+				fetchItems(listId, { fresh: options.fresh, signal }),
+				fetchStores(listId, { fresh: options.fresh, signal })
 			]);
+			if (generation !== loadGeneration) return false;
+
+			const settings = await getSelectedStoreSettings(listId);
+			if (generation !== loadGeneration) return false;
+			const overrideEntries = settings.storeId
+				? await fetchStoreCategoryOrder(settings.storeId, { fresh: options.fresh, signal })
+				: [];
+			if (generation !== loadGeneration) return false;
+
+			list = nextList;
+			categories = nextCategories;
+			items = nextItems;
+			stores = nextStores;
+			selectedStoreId = settings.storeId;
+			storeFilter = settings.filter;
+			storeCategoryOverrides.clear();
+			for (const entry of overrideEntries) {
+				storeCategoryOverrides.set(entry.categoryId, entry.sortOrder);
+			}
+
 			// A completed item's sub-tasks panel should end up collapsed regardless
 			// of *how* it got completed — this call is what catches the offline
 			// cases loadAll's other callers rely on it for (see its own doc
@@ -510,26 +514,21 @@
 			// instead, since there's no reload to hang this off of there.
 			reconcileExpandedSubtasks();
 
-			const settings = await getSelectedStoreSettings(listId);
-			selectedStoreId = settings.storeId;
-			storeFilter = settings.filter;
-			const overrideEntries = selectedStoreId
-				? await fetchStoreCategoryOrder(selectedStoreId, { fresh: options.fresh })
-				: [];
-			storeCategoryOverrides.clear();
-			for (const entry of overrideEntries) {
-				storeCategoryOverrides.set(entry.categoryId, entry.sortOrder);
-			}
-
 			error = null;
+			// Initial cache-first/offline reads still owe the screen a server-confirmed snapshot;
+			// a successful fresh read is the only thing that clears the retry flag.
+			needsFreshRefresh = !options.fresh;
 			return true;
 		} catch (err) {
+			// A superseded/aborted load must not touch the newer load's state or retry flag.
+			if (generation !== loadGeneration) return false;
+			needsFreshRefresh = true;
 			// Background reconciliation failures (resume, connectivity recovery) keep the current
-			// screen without surfacing an error banner; the caller retries on the next reachable ping.
+			// screen without surfacing an error banner; the next reachable ping retries.
 			if (!options.silent) error = err instanceof ApiError ? err.message : 'Failed to load list.';
 			return false;
 		} finally {
-			loading = false;
+			if (generation === loadGeneration) loading = false;
 		}
 	}
 
@@ -622,13 +621,13 @@
 		// the gap where an update lands between reconnecting and fetching the snapshot.
 		unsubscribeResume = onAppResume(async () => {
 			if (!getToken()) return;
-			if (!(await refreshFromServer({ silent: true }))) needsFreshRefresh = true;
+			await refreshFromServer({ silent: true });
 		});
 		// Connectivity monitor retries a deferred reconciliation once the server answers again.
 		unsubscribeServerReachable = onServerReachable(() => {
 			if (!needsFreshRefresh) return;
-			// A failed retry leaves the flag set (refreshFromServer clears it only on success),
-			// so the next successful ping tries again.
+			// A failed retry leaves the flag set (executeLoad sets it on failure and clears it
+			// only on a successful fresh read), so the next successful ping tries again.
 			void refreshFromServer({ silent: true });
 		});
 		// Shared across PWA and native: backgrounding re-locks even while the page stays mounted.
@@ -670,6 +669,11 @@
 	});
 
 	onDestroy(() => {
+		// Invalidate and abort any in-flight load so leaving the page releases the resume
+		// listener and a late response cannot patch an unmounted component's state.
+		loadGeneration += 1;
+		activeLoadController?.abort();
+		activeLoadController = null;
 		unsubscribeRealtime?.();
 		unsubscribeResume?.();
 		unsubscribeBackground?.();

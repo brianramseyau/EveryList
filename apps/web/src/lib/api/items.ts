@@ -16,7 +16,7 @@ import { apiDelete, apiGet, apiPatch, apiPost } from './client';
 import { getDb, type EveryListDB } from '$lib/offline/db';
 import { offlineCreate, offlineMutate } from '$lib/offline/sync-engine';
 import { dequeueMutation, findPendingMutation } from '$lib/offline/sync-queue';
-import { readJson, withCacheFallback, type ReadOptions } from './cache-fallback';
+import { persistCache, readJson, withCacheFallback, type ReadOptions } from './cache-fallback';
 /* v8 ignore stop */
 
 /**
@@ -82,50 +82,54 @@ export async function fetchItems(listId: number, options: ReadOptions = {}): Pro
 			// `version` to send as `expectedVersion` — without this the row is never cached and
 			// an offline toggle enqueues `expectedVersion: 0`, guaranteeing a spurious 409 on sync
 			// (see PLAN_14_PHASE_SYNC_STATUS_OBSERVABILITY.md's sync-status page and apps/api's `reportVersionConflict`).
-			const db = getDb();
-			if (!db) return items;
+			let result = items;
+			await persistCache(async () => {
+				const db = getDb();
+				if (!db) return;
 
-			const ids = items.map((item) => item.id);
-			const existing = await db.items.bulkGet(ids);
-			// Never clobber a row with an unacked local edit (`_dirty`) with a stale re-fetch.
-			const toPut = items.filter((_item, index) => !existing[index]?._dirty);
-			if (toPut.length > 0) await db.items.bulkPut(toPut);
+				const ids = items.map((item) => item.id);
+				const existing = await db.items.bulkGet(ids);
+				// Never clobber a row with an unacked local edit (`_dirty`) with a stale re-fetch.
+				const toPut = items.filter((_item, index) => !existing[index]?._dirty);
+				if (toPut.length > 0) await db.items.bulkPut(toPut);
 
-			// Same caching, one level down: sub-tasks arrive nested in each item's `subItems`
-			// here, but `sub-items.ts`'s offline helpers read/write them from their own flat
-			// `subItems` table (see `mergeDirtySubItems` above for why) — without this, that
-			// table is never populated for a sub-task that already existed before this device
-			// ever edited it, and any offline edit on it enqueues the same `expectedVersion: 0`
-			// footgun the comment above already covers for items.
-			const allSubItems = items.flatMap((item) => item.subItems ?? []);
-			if (allSubItems.length > 0) {
-				const subItemIds = allSubItems.map((subItem) => subItem.id);
-				const existingSubItems = await db.subItems.bulkGet(subItemIds);
-				const subItemsToPut = allSubItems.filter(
-					(_subItem, index) => !existingSubItems[index]?._dirty
-				);
-				if (subItemsToPut.length > 0) await db.subItems.bulkPut(subItemsToPut);
-			}
+				// Same caching, one level down: sub-tasks arrive nested in each item's `subItems`
+				// here, but `sub-items.ts`'s offline helpers read/write them from their own flat
+				// `subItems` table (see `mergeDirtySubItems` above for why) — without this, that
+				// table is never populated for a sub-task that already existed before this device
+				// ever edited it, and any offline edit on it enqueues the same `expectedVersion: 0`
+				// footgun the comment above already covers for items.
+				const allSubItems = items.flatMap((item) => item.subItems ?? []);
+				if (allSubItems.length > 0) {
+					const subItemIds = allSubItems.map((subItem) => subItem.id);
+					const existingSubItems = await db.subItems.bulkGet(subItemIds);
+					const subItemsToPut = allSubItems.filter(
+						(_subItem, index) => !existingSubItems[index]?._dirty
+					);
+					if (subItemsToPut.length > 0) await db.subItems.bulkPut(subItemsToPut);
+				}
 
-			// Merge local optimistic edits into the result so they survive a re-fetch (e.g. navigating
-			// back to the list while still offline, where the network/cache response predates the edit).
-			// A dirty local row overrides the server's copy, a locally-created (temp-id) row is added,
-			// and a soft-deleted row is dropped. The merged set is sorted by `sortOrder` below, so an
-			// offline-created row lands where its optimistic `sortOrder` puts it (first on an
-			// add-to-top list, last otherwise).
-			const dirtyRows = await db.items
-				.filter((item) => item.listId === listId && item._dirty === true)
-				.toArray();
-			const byId = new Map<number, ItemDto>();
-			for (const item of items) byId.set(item.id, item);
-			for (const row of dirtyRows) {
-				if (row.deletedAt) byId.delete(row.id);
-				else byId.set(row.id, row);
-			}
-			// Sort the merged set: an offline-created row on an add-to-top list carries a sortOrder
-			// below its siblings, and the temp-id row is otherwise appended after the server's rows.
-			const merged = [...byId.values()].sort((a, b) => a.sortOrder - b.sortOrder);
-			return mergeDirtySubItems(db, merged);
+				// Merge local optimistic edits into the result so they survive a re-fetch (e.g. navigating
+				// back to the list while still offline, where the network/cache response predates the edit).
+				// A dirty local row overrides the server's copy, a locally-created (temp-id) row is added,
+				// and a soft-deleted row is dropped. The merged set is sorted by `sortOrder` below, so an
+				// offline-created row lands where its optimistic `sortOrder` puts it (first on an
+				// add-to-top list, last otherwise).
+				const dirtyRows = await db.items
+					.filter((item) => item.listId === listId && item._dirty === true)
+					.toArray();
+				const byId = new Map<number, ItemDto>();
+				for (const item of items) byId.set(item.id, item);
+				for (const row of dirtyRows) {
+					if (row.deletedAt) byId.delete(row.id);
+					else byId.set(row.id, row);
+				}
+				// Sort the merged set: an offline-created row on an add-to-top list carries a sortOrder
+				// below its siblings, and the temp-id row is otherwise appended after the server's rows.
+				const merged = [...byId.values()].sort((a, b) => a.sortOrder - b.sortOrder);
+				result = await mergeDirtySubItems(db, merged);
+			});
+			return result;
 		},
 		() => getCachedItems(listId),
 		options
