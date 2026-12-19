@@ -73,6 +73,8 @@ type ListFeatureFields = Partial<{
 	useSubtasks: boolean;
 	/** Defaults off server-side — see ListDto's doc comment. */
 	useSubtaskAutoComplete: boolean;
+	/** Defaults off server-side — see ListDto's doc comment. */
+	useRowTapCheck: boolean;
 	showStoreInList: boolean;
 	showPriceInList: boolean;
 	itemSortOrder: 'ranked' | 'alphabetical' | 'deadline';

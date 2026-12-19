@@ -29,7 +29,7 @@ export const STARTER_LIST = { name: 'Shopping List', icon: 'basket', color: '#c2
  * it rather than reading a separate tutorial.
  */
 const STARTER_TODO_ITEMS = [
-  'Tap to cross this off',
+  'Tap the checkbox to cross this off',
   'Swipe left to delete, or use the pencil icon on desktop',
   'Swipe right to edit, or tap the pencil icon on desktop',
   'Press and hold, then drag to reorder',
@@ -91,6 +91,8 @@ export interface CreateOwnedListInput {
   /** Defaults off — a behavior change, not just visibility, so it shouldn't
    *  silently apply even on a list that does have sub-tasks turned on. */
   useSubtaskAutoComplete?: boolean
+  /** Row taps check items off only when explicitly enabled; default is checkbox-only. */
+  useRowTapCheck?: boolean
   showStoreInList?: boolean
   showPriceInList?: boolean
   itemSortOrder?: 'ranked' | 'alphabetical' | 'deadline'
@@ -130,6 +132,7 @@ export async function createOwnedList(input: CreateOwnedListInput) {
       useDeadline: input.useDeadline ?? false,
       useSubtasks: input.useSubtasks ?? false,
       useSubtaskAutoComplete: input.useSubtaskAutoComplete ?? false,
+      useRowTapCheck: input.useRowTapCheck ?? false,
       showStoreInList: input.showStoreInList ?? true,
       showPriceInList: input.showPriceInList ?? true,
       itemSortOrder: input.itemSortOrder ?? 'ranked',
