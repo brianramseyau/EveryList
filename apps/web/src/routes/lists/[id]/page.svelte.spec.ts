@@ -3450,6 +3450,44 @@ describe('List detail +page.svelte', () => {
 		scrollToSpy.mockRestore();
 	});
 
+	it('ignores a late realtime reconnect after the session token has been cleared', async () => {
+		let lateReady: (() => void) | undefined;
+		vi.mocked(subscribeToList).mockImplementation((_id, _onEvent, onLate) => {
+			lateReady = onLate;
+			return vi.fn();
+		});
+		render(ListDetailPage);
+		await expect
+			.element(page.getByText('Nothing here yet. Add your first item above.'))
+			.toBeInTheDocument();
+		expect(fetchList).toHaveBeenCalledTimes(1);
+
+		clearToken();
+		lateReady?.();
+		await new Promise((resolve) => setTimeout(resolve, 0));
+
+		expect(fetchList).toHaveBeenCalledTimes(1);
+	});
+
+	it('discards a pending scroll restore when unmounted before paint', async () => {
+		vi.mocked(fetchItems).mockResolvedValue([
+			makeItem({ id: 100, name: 'Bananas', categoryId: 10 })
+		]);
+		const scrollToSpy = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+		rememberListScroll(1, 400);
+		const pageHandle: { unmount?: () => void } = {};
+		vi.mocked(getSelectedStoreSettings).mockImplementationOnce(() => {
+			pageHandle.unmount?.();
+			return Promise.resolve({ storeId: null, filter: 'store' });
+		});
+		const rendered = render(ListDetailPage);
+		pageHandle.unmount = rendered.unmount;
+		await new Promise((resolve) => setTimeout(resolve, 0));
+
+		expect(scrollToSpy).not.toHaveBeenCalled();
+		scrollToSpy.mockRestore();
+	});
+
 	it('does not refresh on resume after the session token has been cleared', async () => {
 		render(ListDetailPage);
 		await expect
