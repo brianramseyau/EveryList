@@ -925,15 +925,20 @@ describe('fetchItems (cache hydration)', () => {
 			version: 7,
 			_dirty: true
 		});
-		vi.spyOn(db.items, 'bulkPut').mockRejectedValueOnce(new Error('quota exceeded'));
+		const bulkPut = vi
+			.spyOn(db.items, 'bulkPut')
+			.mockRejectedValueOnce(new Error('quota exceeded'));
 		vi.mocked(apiGet).mockResolvedValue([
-			{ id: 8, listId: 1, name: 'Milk', checked: false, sortOrder: 0, version: 7 }
+			{ id: 8, listId: 1, name: 'Milk', checked: false, sortOrder: 0, version: 7 },
+			{ id: 9, listId: 1, name: 'Bread', checked: false, sortOrder: 1, version: 1 }
 		]);
 
 		const result = await fetchItems(1, { fresh: true });
 
+		expect(bulkPut).toHaveBeenCalled();
 		expect(result).toEqual([
-			expect.objectContaining({ id: 8, listId: 1, name: 'Milk', checked: true, version: 7 })
+			expect.objectContaining({ id: 8, listId: 1, name: 'Milk', checked: true, version: 7 }),
+			expect.objectContaining({ id: 9, listId: 1, name: 'Bread', version: 1 })
 		]);
 	});
 

@@ -3,8 +3,18 @@ import { Transmit } from '@adonisjs/transmit-client';
 
 const onMessage = vi.fn().mockReturnValue(vi.fn());
 const create = vi.fn().mockResolvedValue(undefined);
-const del = vi.fn().mockResolvedValue(undefined);
-const subscription = vi.fn().mockReturnValue({ onMessage, create, delete: del });
+const forceCreate = vi.fn().mockResolvedValue(undefined);
+const del = vi.fn();
+let subscriptionDeleted = false;
+const subscription = vi.fn().mockImplementation(() => ({
+	get isDeleted() {
+		return subscriptionDeleted;
+	},
+	onMessage,
+	create,
+	delete: del,
+	forceCreate
+}));
 const close = vi.fn();
 let capturedOptions:
 	| { beforeSubscribe: (request: { headers: { set: (k: string, v: string) => void } }) => void }
@@ -40,6 +50,10 @@ async function resumeApp() {
 describe('realtime', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
+		subscriptionDeleted = false;
+		del.mockImplementation(async () => {
+			subscriptionDeleted = true;
+		});
 		resetRealtimeClientForTesting();
 		resetAppLifecycleForTesting();
 		Object.defineProperty(document, 'hidden', { value: false, configurable: true });
@@ -150,14 +164,49 @@ describe('realtime', () => {
 		expect(create).toHaveBeenCalledTimes(2);
 	});
 
-	it('swallows delete/create failures during the resume resubscribe', async () => {
+	it('swallows a create failure during the resume replacement', async () => {
 		subscribeToList(1, vi.fn());
-		del.mockRejectedValueOnce(new Error('delete failed'));
 		create.mockRejectedValueOnce(new Error('create failed'));
 
 		await expect(resumeApp()).resolves.toBeUndefined();
 
 		expect(subscription).toHaveBeenCalledTimes(2);
+	});
+
+	it('re-subscribes the cached subscription when delete resolves without removing it', async () => {
+		// Lost unsubscribe response: delete() resolves, but Transmit still caches the created
+		// subscription (isDeleted stays false). Looking it up and calling create() would no-op.
+		del.mockResolvedValueOnce(undefined);
+		const onEvent = vi.fn();
+		subscribeToList(1, onEvent);
+
+		await resumeApp();
+
+		expect(subscription).toHaveBeenCalledTimes(1);
+		expect(forceCreate).toHaveBeenCalledTimes(1);
+		expect(create).toHaveBeenCalledTimes(1);
+		expect(onMessage).toHaveBeenCalledTimes(2);
+		expect(onMessage).toHaveBeenLastCalledWith(onEvent);
+	});
+
+	it('re-subscribes the cached subscription when delete rejects', async () => {
+		del.mockRejectedValueOnce(new Error('network down'));
+		subscribeToList(1, vi.fn());
+
+		await expect(resumeApp()).resolves.toBeUndefined();
+
+		expect(subscription).toHaveBeenCalledTimes(1);
+		expect(forceCreate).toHaveBeenCalledTimes(1);
+	});
+
+	it('swallows a forceCreate failure while resubscribing the cached subscription', async () => {
+		del.mockResolvedValueOnce(undefined);
+		forceCreate.mockRejectedValueOnce(new Error('subscribe failed'));
+		subscribeToList(1, vi.fn());
+
+		await expect(resumeApp()).resolves.toBeUndefined();
+
+		expect(forceCreate).toHaveBeenCalledTimes(1);
 	});
 
 	it('removes its lifecycle listener on unsubscribe', async () => {
@@ -216,7 +265,10 @@ describe('realtime', () => {
 		del.mockImplementationOnce(
 			() =>
 				new Promise<void>((resolve) => {
-					finishDelete = resolve;
+					finishDelete = () => {
+						subscriptionDeleted = true;
+						resolve();
+					};
 				})
 		);
 		const later = vi.fn();
@@ -245,7 +297,10 @@ describe('realtime', () => {
 		del.mockImplementationOnce(
 			() =>
 				new Promise<void>((resolve) => {
-					finishDelete = resolve;
+					finishDelete = () => {
+						subscriptionDeleted = true;
+						resolve();
+					};
 				})
 		);
 		const later = vi.fn();

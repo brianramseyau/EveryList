@@ -141,6 +141,17 @@ describe('fetchList (cache hydration)', () => {
 		expect(vi.mocked(apiGet)).toHaveBeenLastCalledWith('/api/v1/lists/1', { fresh: true });
 	});
 
+	it('forwards an abort signal through the cache-backed read helper', async () => {
+		const controller = new AbortController();
+		vi.mocked(apiGet).mockResolvedValue(listRow(1, 'Groceries'));
+
+		await fetchList(1, { signal: controller.signal });
+
+		expect(vi.mocked(apiGet)).toHaveBeenLastCalledWith('/api/v1/lists/1', {
+			signal: controller.signal
+		});
+	});
+
 	it('rethrows when the row was never cached and the network fails', async () => {
 		vi.mocked(apiGet).mockRejectedValue(new TypeError('network down'));
 

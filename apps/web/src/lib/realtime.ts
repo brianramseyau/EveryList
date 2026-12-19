@@ -99,19 +99,44 @@ export function subscribeToList(
 		// thrown error — the list still works from its last fetched state.
 	});
 
+	function trackConnected(
+		target: ReturnType<Transmit['subscription']>,
+		connected: Promise<void>
+	): Promise<void> {
+		// Clean up the socket if the page unsubscribes after create() eventually completes —
+		// including after the bounded wait has already let the refresh continue.
+		void connected.finally(() => {
+			if (disposed) target.delete().catch(() => {});
+		});
+		return connected;
+	}
+
 	function openReplacement(): Promise<void> {
 		const next = transmit.subscription(`list/${listId}`);
 		subscription = next;
 		offMessage = next.onMessage<SyncEventDto>(onEvent);
 		// create() catches its own HTTP errors and resolves without connecting; the catch here
 		// covers a rejected mock/native client and still lets the page's fresh read proceed.
-		const connected = next.create().catch(() => {});
-		// Clean up the socket if the page unsubscribes after create() eventually completes —
-		// including after the bounded wait has already let the refresh continue.
-		void connected.finally(() => {
-			if (disposed) next.delete().catch(() => {});
-		});
-		return connected;
+		return trackConnected(
+			next,
+			next.create().catch(() => {})
+		);
+	}
+
+	function resubscribeCached(): Promise<void> {
+		const current = subscription;
+		offMessage = current.onMessage<SyncEventDto>(onEvent);
+		// delete() can resolve without marking the subscription deleted (lost response after the
+		// server processed the unsubscribe, or a non-OK reply). Transmit keeps that object cached
+		// for the channel and create() no-ops on it, so force a fresh subscribe request instead.
+		return trackConnected(
+			current,
+			current.forceCreate().catch(() => {})
+		);
+	}
+
+	function finishReconnect(): Promise<void> {
+		return subscription.isDeleted ? openReplacement() : resubscribeCached();
 	}
 
 	async function reconnect(): Promise<void> {
@@ -120,20 +145,20 @@ export function subscribeToList(
 		const deadline = Date.now() + RECONNECT_WAIT_MS;
 		offMessage();
 		const removed = subscription.delete().catch(() => {});
-		const didRemove = await settlesBefore(removed, deadline);
+		const didSettle = await settlesBefore(removed, deadline);
 		if (disposed) return;
 		// Transmit caches a channel's subscription until its delete request succeeds, so the
 		// replacement must not be looked up before removal finishes — otherwise `create()`
-		// returns the already-created old subscription and the successful delete then leaves
-		// the channel unsubscribed. If removal outlives the deadline, finish the swap in the
+		// returns the already-created old subscription and a successful delete then leaves the
+		// channel unsubscribed. If removal outlives the deadline, finish the swap in the
 		// background once it settles and let the page's fresh read proceed now.
-		if (!didRemove) {
+		if (!didSettle) {
 			void removed.then(() => {
-				if (!disposed) openReplacement();
+				if (!disposed) void finishReconnect();
 			});
 			return;
 		}
-		const connected = openReplacement();
+		const connected = finishReconnect();
 		await settlesBefore(connected, deadline);
 	}
 
