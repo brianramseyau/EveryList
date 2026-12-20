@@ -1470,6 +1470,38 @@ describe('List detail +page.svelte', () => {
 		expect(setSelectedStoreSettings).toHaveBeenCalledWith(1, { storeId: null, filter: 'store' });
 	});
 
+	it('keeps the saved all-items filter when no store is selected', async () => {
+		const store = {
+			id: 20,
+			name: 'Corner Shop',
+			color: '#3b82f6',
+			createdBy: 1,
+			createdAt: TS,
+			updatedAt: null,
+			deletedAt: null,
+			version: 1
+		};
+		vi.mocked(fetchStores).mockResolvedValue([store]);
+		vi.mocked(getSelectedStoreSettings).mockResolvedValue({ storeId: null, filter: 'all' });
+		vi.mocked(fetchItems).mockResolvedValue([
+			makeItem({ id: 100, name: 'Bananas', categoryId: 10, storeId: 20 }),
+			makeItem({ id: 101, name: 'Milk', categoryId: 11, storeId: 21 })
+		]);
+
+		render(ListDetailPage);
+		await expect.element(page.getByText('Bananas')).toBeInTheDocument();
+		await expect.element(page.getByText('Milk')).toBeInTheDocument();
+
+		const storesLink = page.getByRole('link', { name: 'Stores' }).element() as HTMLElement & {
+			__onLongPress?: () => void;
+		};
+		storesLink.__onLongPress?.();
+		await page.getByRole('button', { name: 'Corner Shop' }).click();
+
+		expect(setSelectedStoreSettings).toHaveBeenCalledWith(1, { storeId: 20, filter: 'all' });
+		await expect.element(page.getByText('Milk')).toBeInTheDocument();
+	});
+
 	it('closes the store quick switcher when clicking outside it', async () => {
 		const store = {
 			id: 20,
@@ -3002,6 +3034,9 @@ describe('List detail +page.svelte', () => {
 			makeItem({ id: 100, name: 'Bananas', categoryId: 10 })
 		]);
 		const scrollToSpy = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+		const scrollHeightSpy = vi
+			.spyOn(document.documentElement, 'scrollHeight', 'get')
+			.mockReturnValue(2000);
 		rememberListScroll(1, 400);
 
 		render(ListDetailPage);
@@ -3011,6 +3046,50 @@ describe('List detail +page.svelte', () => {
 		expect(scrollToSpy).toHaveBeenCalledWith(0, 400);
 
 		scrollToSpy.mockRestore();
+		scrollHeightSpy.mockRestore();
+	});
+
+	it('keeps a saved scroll position pending until the server snapshot can reach it', async () => {
+		vi.mocked(getCachedList).mockResolvedValue(list);
+		vi.mocked(getCachedCategories).mockResolvedValue([produce, dairy]);
+		vi.mocked(getCachedItems).mockResolvedValue([
+			makeItem({ id: 100, name: 'Bananas', categoryId: 10 })
+		]);
+		vi.mocked(getCachedStores).mockResolvedValue([]);
+		const nextList = deferred<typeof list>();
+		const nextCategories = deferred<Array<typeof produce>>();
+		const nextItems = deferred<ItemDto[]>();
+		const nextStores = deferred<never[]>();
+		vi.mocked(fetchList).mockReturnValueOnce(nextList.promise);
+		vi.mocked(fetchCategories).mockReturnValueOnce(nextCategories.promise);
+		vi.mocked(fetchItems).mockReturnValueOnce(nextItems.promise);
+		vi.mocked(fetchStores).mockReturnValueOnce(nextStores.promise);
+		let scrollHeight = 200;
+		const scrollHeightSpy = vi
+			.spyOn(document.documentElement, 'scrollHeight', 'get')
+			.mockImplementation(() => scrollHeight);
+		const scrollToSpy = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+		rememberListScroll(1, 400);
+
+		render(ListDetailPage);
+		await expect.element(page.getByText('Bananas')).toBeInTheDocument();
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(scrollToSpy).not.toHaveBeenCalled();
+
+		scrollHeight = 2000;
+		nextList.resolve(list);
+		nextCategories.resolve([produce, dairy]);
+		nextItems.resolve([
+			makeItem({ id: 100, name: 'Bananas', categoryId: 10 }),
+			makeItem({ id: 101, name: 'Milk', categoryId: 11 })
+		]);
+		nextStores.resolve([]);
+		await expect.element(page.getByText('Milk')).toBeInTheDocument();
+
+		await expect.poll(() => scrollToSpy.mock.calls.length).toBeGreaterThan(0);
+		expect(scrollToSpy).toHaveBeenCalledWith(0, 400);
+		scrollToSpy.mockRestore();
+		scrollHeightSpy.mockRestore();
 	});
 
 	it('remembers the scroll position when the header back arrow returns to the lists overview', async () => {
@@ -3433,6 +3512,9 @@ describe('List detail +page.svelte', () => {
 			makeItem({ id: 100, name: 'Bananas', categoryId: 10 })
 		]);
 		const scrollToSpy = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+		const scrollHeightSpy = vi
+			.spyOn(document.documentElement, 'scrollHeight', 'get')
+			.mockReturnValue(2000);
 		rememberListScroll(1, 400);
 		vi.mocked(fetchList).mockReturnValueOnce(new Promise(() => {}));
 		vi.mocked(fetchCategories).mockReturnValueOnce(new Promise(() => {}));
@@ -3448,6 +3530,7 @@ describe('List detail +page.svelte', () => {
 		await expect.poll(() => scrollToSpy.mock.calls.length).toBeGreaterThan(0);
 		expect(scrollToSpy).toHaveBeenCalledWith(0, 400);
 		scrollToSpy.mockRestore();
+		scrollHeightSpy.mockRestore();
 	});
 
 	it('ignores a late realtime reconnect after the session token has been cleared', async () => {
@@ -4546,6 +4629,87 @@ describe('List detail +page.svelte', () => {
 
 			await expect.element(page.getByText('1/2')).toBeInTheDocument();
 			expect(page.getByText('Failed to load list.').elements()).toHaveLength(0);
+		});
+
+		it('ignores a delayed sub-task refresh superseded by a newer resume snapshot', async () => {
+			window.localStorage.setItem('everylist:expandedSubtasks:1', '[100]');
+			vi.mocked(updateSubItem).mockResolvedValue(makeSubItem(1, 'Book venue', true));
+			renderWithSubtasks();
+			await expect.element(page.getByText('Book venue')).toBeInTheDocument();
+			const staleRefresh = deferred<ItemDto[]>();
+			vi.mocked(fetchItems).mockReturnValueOnce(staleRefresh.promise);
+
+			await page.getByRole('checkbox', { name: 'Book venue' }).click();
+			await expect.poll(() => vi.mocked(fetchItems).mock.calls.length).toBe(2);
+
+			vi.mocked(fetchItems).mockResolvedValueOnce([
+				itemWithSubtasks({
+					checked: true,
+					subItems: [makeSubItem(1, 'Book venue', true), makeSubItem(2, 'Order cake', true)]
+				})
+			]);
+			await resumeApp();
+			const parentCheckbox = page.getByRole('checkbox', { name: 'Plan party' });
+			await expect.element(parentCheckbox).toBeChecked();
+			await expect.element(page.getByText('2/2')).toBeInTheDocument();
+
+			staleRefresh.resolve([itemWithSubtasks({ checked: false })]);
+			await new Promise((resolve) => setTimeout(resolve, 20));
+
+			await expect.element(parentCheckbox).toBeChecked();
+			await expect.element(page.getByText('2/2')).toBeInTheDocument();
+		});
+
+		it('discards a delayed sub-task refresh superseded by a newer local edit and reconciles', async () => {
+			window.localStorage.setItem('everylist:expandedSubtasks:1', '[100]');
+			vi.mocked(updateSubItem).mockResolvedValue(makeSubItem(1, 'Book venue', true));
+			vi.mocked(updateItem).mockResolvedValue(undefined);
+			const initialItems = [
+				itemWithSubtasks(),
+				makeItem({ id: 101, name: 'Bread', categoryId: 10, checked: false })
+			];
+			renderWithSubtasks(initialItems);
+			await expect.element(page.getByText('Book venue')).toBeInTheDocument();
+			const staleRefresh = deferred<ItemDto[]>();
+			vi.mocked(fetchItems).mockReturnValueOnce(staleRefresh.promise);
+
+			await page.getByRole('checkbox', { name: 'Book venue' }).click();
+			await expect.poll(() => vi.mocked(fetchItems).mock.calls.length).toBe(2);
+
+			const breadCheckbox = page.getByRole('checkbox', { name: 'Bread' });
+			await breadCheckbox.click();
+			await expect.element(breadCheckbox).toBeChecked();
+
+			vi.mocked(fetchItems).mockResolvedValueOnce([
+				itemWithSubtasks({
+					subItems: [makeSubItem(1, 'Book venue', true), makeSubItem(2, 'Order cake')]
+				}),
+				makeItem({ id: 101, name: 'Bread', categoryId: 10, checked: true })
+			]);
+			staleRefresh.resolve(initialItems);
+			await expect.poll(() => vi.mocked(fetchItems).mock.calls.length).toBe(3);
+			expect(fetchItems).toHaveBeenLastCalledWith(1, expect.objectContaining({ fresh: true }));
+			await expect.element(breadCheckbox).toBeChecked();
+			await expect.element(page.getByText('1/2')).toBeInTheDocument();
+		});
+
+		it('ignores a delayed sub-task refresh arriving after unmount', async () => {
+			window.localStorage.setItem('everylist:expandedSubtasks:1', '[100]');
+			vi.mocked(updateSubItem).mockResolvedValue(makeSubItem(1, 'Book venue', true));
+			const rendered = renderWithSubtasks();
+			await expect.element(page.getByText('Book venue')).toBeInTheDocument();
+			const staleRefresh = deferred<ItemDto[]>();
+			vi.mocked(fetchItems).mockReturnValueOnce(staleRefresh.promise);
+
+			await page.getByRole('checkbox', { name: 'Book venue' }).click();
+			await expect.poll(() => vi.mocked(fetchItems).mock.calls.length).toBe(2);
+			rendered.unmount();
+			const callsBeforeResolve = vi.mocked(fetchItems).mock.calls.length;
+
+			staleRefresh.resolve([itemWithSubtasks()]);
+			await new Promise((resolve) => setTimeout(resolve, 20));
+
+			expect(fetchItems).toHaveBeenCalledTimes(callsBeforeResolve);
 		});
 
 		it('surfaces a sub-task update failure and reloads', async () => {

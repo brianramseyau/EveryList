@@ -3,12 +3,30 @@ import type { SyncEventDto } from '@everylist/shared';
 import { Transmit } from '@adonisjs/transmit-client';
 
 const onMessage = vi.fn().mockReturnValue(vi.fn());
-const create = vi.fn().mockResolvedValue(undefined);
-const forceCreate = vi.fn().mockResolvedValue(undefined);
+const create = vi.fn();
+const forceCreate = vi.fn();
 const del = vi.fn();
 let subscriptionDeleted = false;
+let subscriptionCreated = false;
+let currentChannel = '';
+let capturedOptions:
+	| {
+			beforeSubscribe: (request: { headers: { set: (k: string, v: string) => void } }) => void;
+			onSubscription?: (channel: string) => void;
+	  }
+	| undefined;
+function ackSubscription(channel = currentChannel) {
+	capturedOptions?.onSubscription?.(channel);
+}
+function acknowledge(channel = currentChannel) {
+	subscriptionCreated = true;
+	ackSubscription(channel);
+}
 function sharedSubscription() {
 	return {
+		get isCreated() {
+			return subscriptionCreated;
+		},
 		get isDeleted() {
 			return subscriptionDeleted;
 		},
@@ -18,11 +36,8 @@ function sharedSubscription() {
 		forceCreate
 	};
 }
-const subscription = vi.fn().mockImplementation(sharedSubscription);
+const subscription = vi.fn();
 const close = vi.fn();
-let capturedOptions:
-	| { beforeSubscribe: (request: { headers: { set: (k: string, v: string) => void } }) => void }
-	| undefined;
 
 vi.mock('@adonisjs/transmit-client', () => ({
 	Transmit: vi.fn().mockImplementation(function (options: typeof capturedOptions) {
@@ -55,10 +70,24 @@ describe('realtime', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
 		subscriptionDeleted = false;
+		subscriptionCreated = false;
 		subscription.mockReset();
-		subscription.mockImplementation(sharedSubscription);
+		subscription.mockImplementation((channel: string) => {
+			currentChannel = channel;
+			return sharedSubscription();
+		});
+		create.mockReset();
+		create.mockImplementation(async () => {
+			acknowledge();
+		});
+		forceCreate.mockReset();
+		forceCreate.mockImplementation(async () => {
+			acknowledge();
+		});
+		del.mockReset();
 		del.mockImplementation(async () => {
 			subscriptionDeleted = true;
+			subscriptionCreated = false;
 		});
 		resetRealtimeClientForTesting();
 		resetAppLifecycleForTesting();
@@ -170,13 +199,20 @@ describe('realtime', () => {
 		expect(create).toHaveBeenCalledTimes(2);
 	});
 
-	it('swallows a create failure during the resume replacement', async () => {
+	it('swallows a create failure during the resume replacement and retries it', async () => {
+		vi.useFakeTimers();
 		subscribeToList(1, vi.fn());
 		create.mockRejectedValueOnce(new Error('create failed'));
 
-		await expect(resumeApp()).resolves.toBeUndefined();
+		setHidden(true);
+		setHidden(false);
+		const resume = flushAppLifecycleForTesting();
+		await vi.advanceTimersByTimeAsync(1000);
+		await expect(resume).resolves.toBeUndefined();
 
 		expect(subscription).toHaveBeenCalledTimes(2);
+		expect(create).toHaveBeenCalledTimes(3);
+		vi.useRealTimers();
 	});
 
 	it('re-subscribes the cached subscription when delete resolves without removing it', async () => {
@@ -205,14 +241,20 @@ describe('realtime', () => {
 		expect(forceCreate).toHaveBeenCalledTimes(1);
 	});
 
-	it('swallows a forceCreate failure while resubscribing the cached subscription', async () => {
+	it('swallows a forceCreate failure while resubscribing the cached subscription and retries it', async () => {
+		vi.useFakeTimers();
 		del.mockResolvedValueOnce(undefined);
 		forceCreate.mockRejectedValueOnce(new Error('subscribe failed'));
 		subscribeToList(1, vi.fn());
 
-		await expect(resumeApp()).resolves.toBeUndefined();
+		setHidden(true);
+		setHidden(false);
+		const resume = flushAppLifecycleForTesting();
+		await vi.advanceTimersByTimeAsync(1000);
+		await expect(resume).resolves.toBeUndefined();
 
-		expect(forceCreate).toHaveBeenCalledTimes(1);
+		expect(forceCreate).toHaveBeenCalledTimes(2);
+		vi.useRealTimers();
 	});
 
 	it('removes its lifecycle listener on unsubscribe', async () => {
@@ -230,7 +272,10 @@ describe('realtime', () => {
 		create.mockImplementationOnce(
 			() =>
 				new Promise<void>((resolve) => {
-					resolveCreate = resolve;
+					resolveCreate = () => {
+						acknowledge();
+						resolve();
+					};
 				})
 		);
 
@@ -273,6 +318,7 @@ describe('realtime', () => {
 				new Promise<void>((resolve) => {
 					finishDelete = () => {
 						subscriptionDeleted = true;
+						subscriptionCreated = false;
 						resolve();
 					};
 				})
@@ -305,6 +351,7 @@ describe('realtime', () => {
 				new Promise<void>((resolve) => {
 					finishDelete = () => {
 						subscriptionDeleted = true;
+						subscriptionCreated = false;
 						resolve();
 					};
 				})
@@ -319,6 +366,7 @@ describe('realtime', () => {
 		await vi.advanceTimersByTimeAsync(2000);
 		await dispatch;
 
+		// The bounded foreground wait releases later listeners; the replacement still completes.
 		expect(later).toHaveBeenCalledTimes(1);
 		expect(subscription).toHaveBeenCalledTimes(1);
 
@@ -327,6 +375,7 @@ describe('realtime', () => {
 
 		expect(subscription).toHaveBeenCalledTimes(2);
 		expect(create).toHaveBeenCalledTimes(2);
+		expect(later).toHaveBeenCalledTimes(1);
 		vi.useRealTimers();
 	});
 
@@ -349,8 +398,12 @@ describe('realtime', () => {
 				get isDeleted() {
 					return deleted;
 				},
-				create: vi.fn(async () => {}),
-				forceCreate: vi.fn(async () => {}),
+				create: vi.fn(async () => {
+					acknowledge('list/1');
+				}),
+				forceCreate: vi.fn(async () => {
+					acknowledge('list/1');
+				}),
 				delete: vi.fn(async () => {
 					if (waitForDelete) {
 						await new Promise<void>((resolve) => {
@@ -423,7 +476,10 @@ describe('realtime', () => {
 		create.mockImplementationOnce(
 			() =>
 				new Promise<void>((resolve) => {
-					resolveCreate = resolve;
+					resolveCreate = () => {
+						acknowledge();
+						resolve();
+					};
 				})
 		);
 
@@ -462,7 +518,10 @@ describe('realtime', () => {
 		let cached: FakeSubscription | null = null;
 		let resolveReplacementCreate!: () => void;
 		const replacementCreate = new Promise<void>((resolve) => {
-			resolveReplacementCreate = resolve;
+			resolveReplacementCreate = () => {
+				acknowledge('list/1');
+				resolve();
+			};
 		});
 		const makeFakeSubscription = (waitForDelete: boolean): FakeSubscription => {
 			let deleted = false;
@@ -471,8 +530,16 @@ describe('realtime', () => {
 				get isDeleted() {
 					return deleted;
 				},
-				create: vi.fn(waitForDelete ? async () => {} : () => replacementCreate),
-				forceCreate: vi.fn(async () => {}),
+				create: vi.fn(
+					waitForDelete
+						? async () => {
+								acknowledge('list/1');
+							}
+						: () => replacementCreate
+				),
+				forceCreate: vi.fn(async () => {
+					acknowledge('list/1');
+				}),
 				delete: vi.fn(async () => {
 					if (waitForDelete) {
 						await new Promise<void>((resolve) => {
@@ -659,5 +726,225 @@ describe('realtime', () => {
 
 		expect(subscription).toHaveBeenCalledTimes(1);
 		vi.useRealTimers();
+	});
+
+	it('does not let a disposed mount delete a subscription its successor adopted', async () => {
+		const handlers = new Set<(event: SyncEventDto) => void>();
+		const pendingCreates: Array<() => void> = [];
+		let effectiveDeletes = 0;
+		const fake = {
+			created: false,
+			deleted: false,
+			get isCreated() {
+				return this.created;
+			},
+			get isDeleted() {
+				return this.deleted;
+			},
+			onMessage: vi.fn((handler: (event: SyncEventDto) => void) => {
+				handlers.add(handler);
+				return () => handlers.delete(handler);
+			}),
+			create: vi.fn(
+				() =>
+					new Promise<void>((resolve) => {
+						pendingCreates.push(() => {
+							fake.created = true;
+							ackSubscription('list/1');
+							resolve();
+						});
+					})
+			),
+			forceCreate: vi.fn(async () => {}),
+			delete: vi.fn(async () => {
+				if (!fake.created || fake.deleted) return;
+				fake.created = false;
+				fake.deleted = true;
+				effectiveDeletes += 1;
+			})
+		};
+		subscription.mockReturnValue(fake);
+
+		const firstEvents = vi.fn();
+		const unsubscribeFirst = subscribeToList(1, firstEvents);
+		unsubscribeFirst();
+		await Promise.resolve();
+
+		const secondEvents = vi.fn();
+		const unsubscribeSecond = subscribeToList(1, secondEvents);
+		expect(pendingCreates).toHaveLength(2);
+		pendingCreates[1]();
+		await Promise.resolve();
+		await Promise.resolve();
+
+		// Mount A's late create now settles and its cleanup runs; B owns the channel so it must stay.
+		pendingCreates[0]();
+		await Promise.resolve();
+		await Promise.resolve();
+
+		expect(effectiveDeletes).toBe(0);
+		const event = {
+			entityType: 'item',
+			entityId: 1,
+			op: 'create',
+			payload: null,
+			version: 1
+		} as SyncEventDto;
+		for (const handler of handlers) handler(event);
+		expect(secondEvents).toHaveBeenCalledWith(event);
+		expect(firstEvents).not.toHaveBeenCalled();
+		unsubscribeSecond();
+	});
+
+	it('does not notify a fast initial mount after it connects', async () => {
+		const onLateReconnect = vi.fn();
+		subscribeToList(1, vi.fn(), onLateReconnect);
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(onLateReconnect).not.toHaveBeenCalled();
+	});
+
+	it('notifies once a delayed remount subscription is acknowledged, even without a resume', async () => {
+		vi.useFakeTimers();
+		let finishDelete!: () => void;
+		del.mockImplementationOnce(
+			() =>
+				new Promise<void>((resolve) => {
+					finishDelete = () => {
+						subscriptionDeleted = true;
+						subscriptionCreated = false;
+						resolve();
+					};
+				})
+		);
+		const firstUnsubscribe = subscribeToList(1, vi.fn());
+		setHidden(true);
+		setHidden(false);
+		const firstResume = flushAppLifecycleForTesting();
+		await vi.advanceTimersByTimeAsync(2000);
+		await firstResume;
+		firstUnsubscribe();
+
+		const onLateReconnect = vi.fn();
+		const secondUnsubscribe = subscribeToList(1, vi.fn(), onLateReconnect);
+		await vi.advanceTimersByTimeAsync(0);
+		expect(onLateReconnect).not.toHaveBeenCalled();
+
+		finishDelete();
+		await vi.advanceTimersByTimeAsync(0);
+
+		expect(onLateReconnect).toHaveBeenCalledTimes(1);
+		secondUnsubscribe();
+		vi.useRealTimers();
+	});
+
+	it('retries a failed replacement subscription and notifies only after a new acknowledgement', async () => {
+		vi.useFakeTimers();
+		const onLateReconnect = vi.fn();
+		const unsubscribe = subscribeToList(1, vi.fn(), onLateReconnect);
+		create.mockRejectedValueOnce(new Error('503'));
+		create.mockRejectedValueOnce(new Error('503'));
+		create.mockRejectedValueOnce(new Error('503'));
+
+		setHidden(true);
+		setHidden(false);
+		const resume = flushAppLifecycleForTesting();
+		await vi.advanceTimersByTimeAsync(2000);
+		await resume;
+		expect(onLateReconnect).not.toHaveBeenCalled();
+		expect(create).toHaveBeenCalledTimes(4);
+
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(create).toHaveBeenCalledTimes(5);
+		expect(onLateReconnect).toHaveBeenCalledTimes(1);
+		expect(onLateReconnect).toHaveBeenCalled();
+		unsubscribe();
+		vi.useRealTimers();
+	});
+
+	it('retries a failed forceCreate resubscribe until acknowledged', async () => {
+		vi.useFakeTimers();
+		del.mockResolvedValueOnce(undefined);
+		forceCreate.mockRejectedValueOnce(new Error('503'));
+		forceCreate.mockRejectedValueOnce(new Error('503'));
+		forceCreate.mockRejectedValueOnce(new Error('503'));
+		const onLateReconnect = vi.fn();
+		const unsubscribe = subscribeToList(1, vi.fn(), onLateReconnect);
+
+		setHidden(true);
+		setHidden(false);
+		const resume = flushAppLifecycleForTesting();
+		await vi.advanceTimersByTimeAsync(2000);
+		await resume;
+		expect(onLateReconnect).not.toHaveBeenCalled();
+		expect(forceCreate).toHaveBeenCalledTimes(3);
+
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(forceCreate).toHaveBeenCalledTimes(4);
+		expect(onLateReconnect).toHaveBeenCalledTimes(1);
+		unsubscribe();
+		vi.useRealTimers();
+	});
+
+	it('stops retrying a failed subscription when unsubscribed while waiting to retry', async () => {
+		vi.useFakeTimers();
+		create.mockRejectedValueOnce(new Error('503'));
+		const unsubscribe = subscribeToList(1, vi.fn());
+		await vi.advanceTimersByTimeAsync(0);
+		expect(create).toHaveBeenCalledTimes(1);
+
+		unsubscribe();
+		await vi.advanceTimersByTimeAsync(5000);
+		expect(create).toHaveBeenCalledTimes(1);
+		vi.useRealTimers();
+	});
+
+	it('cancels an initial retry when a resume starts a replacement', async () => {
+		vi.useFakeTimers();
+		create.mockRejectedValueOnce(new Error('503'));
+		subscribeToList(1, vi.fn());
+		await vi.advanceTimersByTimeAsync(0);
+		expect(create).toHaveBeenCalledTimes(1);
+
+		setHidden(true);
+		setHidden(false);
+		const resume = flushAppLifecycleForTesting();
+		await vi.advanceTimersByTimeAsync(0);
+		await resume;
+		expect(create).toHaveBeenCalledTimes(2);
+
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(create).toHaveBeenCalledTimes(2);
+		vi.useRealTimers();
+	});
+
+	it('does not delete a subscription once a disposed mount no longer owns the channel', () => {
+		const cached = sharedSubscription();
+		subscription.mockReturnValue(cached);
+		const first = subscribeToList(1, vi.fn());
+		const second = subscribeToList(1, vi.fn());
+
+		first();
+		expect(del).not.toHaveBeenCalled();
+
+		second();
+		expect(del).toHaveBeenCalledTimes(1);
+	});
+
+	it('stops without retrying when an in-flight attempt fails after unsubscribe', async () => {
+		let rejectCreate!: (err: Error) => void;
+		create.mockImplementationOnce(
+			() =>
+				new Promise<void>((_resolve, reject) => {
+					rejectCreate = reject;
+				})
+		);
+		const unsubscribe = subscribeToList(1, vi.fn());
+		unsubscribe();
+		rejectCreate(new Error('503'));
+		await Promise.resolve();
+		await Promise.resolve();
+
+		expect(create).toHaveBeenCalledTimes(1);
 	});
 });

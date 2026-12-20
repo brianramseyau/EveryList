@@ -103,12 +103,17 @@ small adapter; the response to resume is identical on PWA and native.
 - **`realtime.ts`** — removes the Capacitor-specific listener. Every platform resubscribes on
   `onAppResume`. Pending removals are tracked per channel across reconnects, disposal and remount:
   only one delete runs per channel, a remount waits for a pending removal before creating its
-  subscription, and each resume still waits at most 2s. Replacement opens only after removal
-  settles; if delete resolved without removing the cached subscription (lost response / non-OK),
-  the cached object is re-subscribed with `forceCreate()`. A late reconnect that finishes after
-  the 2s wait signals the page for one follow-up refresh (never when it was ready before the first
-  snapshot). Failures are swallowed, and unsubscribing removes the lifecycle listener and cleans
-  up a late socket.
+  subscription, and each resume still waits at most 2s. Subscription ownership is tracked per
+  mount so a disposed mount's late cleanup cannot delete a subscription a successor adopted after
+  reusing Transmit's cached object. Replacement opens only after removal settles; if delete
+  resolved without removing the cached subscription (lost response / non-OK), the cached object is
+  re-subscribed with `forceCreate()`. Success is confirmed only by a fresh Transmit
+  `onSubscription` acknowledgement for that channel — a reused subscription's old `isCreated` flag
+  is not proof — and failed attempts retry in the background until acknowledged, disposed, or
+  superseded. The page receives one follow-up refresh only after a late reconnect (or a remount
+  delayed behind an old removal) is acknowledged, coalesced with any resume already waiting on
+  the same open and never on a fast mount. Failures are swallowed, and unsubscribing removes the
+  lifecycle listener and cleans up a late socket.
 - **`offline/flush.ts`** — `startFlushLoop` registers an `onAppResume` listener that resets backoff
   and attempts a drain; `resetFlushLoopForTesting` removes it.
 - **`offline/connectivity.svelte.ts`** — pings on resume; adds `onServerReachable(listener)` fired
@@ -137,10 +142,16 @@ small adapter; the response to resume is identical on PWA and native.
   aisle order are applied separately under a selection revision so a shopper's newer store choice
   cannot be overwritten. A separate local-item revision detects any optimistic item edit that
   overlapped the fetch (even while `fetchStores` or `fetchItems` was still pending), keeps the
-  newer row, and triggers one follow-up fresh read. A remembered store no longer attached to the
-  list behaves as no store selected and skips its aisle-order request. Silent refresh failures
-  still show the error when no list is visible. Scroll restoration waits for the first usable
-  snapshot and is discarded on teardown.
+  newer row, and triggers one follow-up fresh read. Cache hydration checks each row's `_dirty`
+  flag and writes clean rows inside the same Dexie read-write transaction (for both items and
+  sub-items) so a foreground refresh cannot overwrite a newer optimistic edit. A remembered store
+  no longer attached to the list behaves as no store selected and skips its aisle-order request;
+  a saved `filter` is kept even while no store is selected. Silent refresh failures still show the
+  error when no list is visible. Scroll restoration stays pending until the rendered content can
+  reach the saved position, retries when a later snapshot paints, and is discarded on teardown.
+  The lighter sub-task refresh also checks the load generation, local-item revision and mount
+  lifecycle before applying its result; a stale result is discarded and a fresh read reconciles
+  server-side parent auto-completion.
 - On initial launch while offline, the page still paints from cache and marks itself as needing a
   fresh refresh; the first successful ping or next resume reconciles it.
 
@@ -153,8 +164,11 @@ small adapter; the response to resume is identical on PWA and native.
 - Fresh reads: fresh bypasses Dexie fallback on both PWA and native, non-fresh still falls back;
   fresh GET carries the header; service-worker config excludes it.
 - `realtime.svelte.spec.ts`: PWA and native both resubscribe on resume via the shared lifecycle;
-  failures swallowed; unsubscribe removes the listener and cleans up an in-flight reconnect.
-  Native-only `appStateChange` tests are replaced by lifecycle-driven ones.
+  failures swallowed and retried in the background; reconnect/remount notifications fire only
+  after a fresh acknowledgement, coalescing delayed remount with a waiting resume and never for
+  fast mounts; disposed mounts cannot delete an adopted subscription; unsubscribe removes the
+  listener and cleans up an in-flight reconnect. Native-only `appStateChange` tests are replaced
+  by lifecycle-driven ones.
 - `connectivity.svelte.spec.ts`: resume triggers a ping; successful ping fires reachable listeners
   even when pending mutations keep the banner unavailable.
 - `background-sync.spec.ts`: web and native both sync on resume through the shared lifecycle.

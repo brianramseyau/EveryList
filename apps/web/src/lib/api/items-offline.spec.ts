@@ -1,4 +1,5 @@
 import 'fake-indexeddb/auto';
+import Dexie from 'dexie';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('./client', () => ({
@@ -1028,6 +1029,52 @@ describe('fetchItems (cache hydration)', () => {
 		vi.mocked(apiGet).mockResolvedValue([{ id: 8, name: 'Milk', checked: false, version: 7 }]);
 
 		await fetchItems(1);
+
+		const cached = await db.items.get(8);
+		expect(cached?.checked).toBe(true);
+		expect(cached?._dirty).toBe(true);
+	});
+
+	it('keeps an optimistic edit that lands while a refresh is caching the server copy', async () => {
+		const db = getDb()!;
+		const row = {
+			id: 8,
+			listId: 1,
+			name: 'Milk',
+			quantity: null,
+			notes: null,
+			categoryId: null,
+			storeId: null,
+			price: null,
+			deadline: null,
+			checked: false,
+			checkedAt: null,
+			sortOrder: 0,
+			createdBy: 1,
+			createdAt: '2026-08-01T00:00:00.000Z',
+			updatedAt: null,
+			deletedAt: null,
+			version: 7
+		};
+		await db.items.put(row);
+		vi.stubGlobal('navigator', { onLine: false });
+		const originalBulkGet = db.items.bulkGet.bind(db.items);
+		let update: Promise<unknown> | undefined;
+		vi.spyOn(db.items, 'bulkGet').mockImplementationOnce((ids) => {
+			const read = originalBulkGet(ids);
+			void read.then(() => {
+				// Starts while the refresh's cache transaction is active; Dexie queues this write
+				// until that transaction settles instead of letting a stale read clobber it.
+				update = Dexie.ignoreTransaction(() => updateItem(1, 8, { checked: true }));
+			});
+			return read;
+		});
+		vi.mocked(apiGet).mockResolvedValue([
+			{ id: 8, listId: 1, name: 'Milk', checked: false, sortOrder: 0, version: 7 }
+		]);
+
+		await fetchItems(1, { fresh: true });
+		await update;
 
 		const cached = await db.items.get(8);
 		expect(cached?.checked).toBe(true);

@@ -438,9 +438,14 @@
 	async function restorePendingScroll(): Promise<void> {
 		if (pendingScrollRestore === null) return;
 		const scrollY = pendingScrollRestore;
-		pendingScrollRestore = null;
 		await tick();
-		if (!destroyed) window.scrollTo(0, scrollY);
+		if (destroyed || pendingScrollRestore !== scrollY) return;
+		// A cache paint can be shorter than the snapshot that follows, so the browser would clamp
+		// the scroll. Keep the position pending until rendered content can actually reach it.
+		const maxScroll = document.documentElement.scrollHeight - window.innerHeight;
+		if (maxScroll < scrollY) return;
+		pendingScrollRestore = null;
+		window.scrollTo(0, scrollY);
 	}
 
 	async function executeLoad(
@@ -571,7 +576,9 @@
 			if (selectionRevision !== selectionAtStart) return true;
 
 			selectedStoreId = effectiveStoreId;
-			storeFilter = storeStillAttached ? settings.filter : 'store';
+			// A null effective store disables filtering and aisle order; keeping the saved filter
+			// preserves an "all items" choice when no store is selected.
+			storeFilter = settings.filter;
 			storeCategoryOverrides.clear();
 			for (const entry of overrideEntries) {
 				storeCategoryOverrides.set(entry.categoryId, entry.sortOrder);
@@ -935,8 +942,18 @@
 	 * commonly) — same as `loadAll`, the offline flush-outcome/realtime paths
 	 * are what actually reconcile this device once it's back online. */
 	async function refreshItemsAfterSubtaskChange() {
+		const generationAtStart = loadGeneration;
+		const itemRevisionAtStart = localItemRevision;
 		try {
-			items = await fetchItems(listId);
+			const nextItems = await fetchItems(listId);
+			if (destroyed || generationAtStart !== loadGeneration) return;
+			if (itemRevisionAtStart !== localItemRevision) {
+				// A newer local edit landed while this read was in flight; keep it and fetch a fresh
+				// snapshot so the server's parent auto-complete is still applied.
+				void refreshFromServer({ silent: true });
+				return;
+			}
+			items = nextItems;
 			reconcileExpandedSubtasks();
 		} catch {
 			// Best-effort — offline or a transient failure, no worse off than

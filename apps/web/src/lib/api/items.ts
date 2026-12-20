@@ -86,27 +86,32 @@ export async function fetchItems(listId: number, options: ReadOptions = {}): Pro
 				const db = getDb();
 				if (!db) return;
 
-				const ids = items.map((item) => item.id);
-				const existing = await db.items.bulkGet(ids);
-				// Never clobber a row with an unacked local edit (`_dirty`) with a stale re-fetch.
-				const toPut = items.filter((_item, index) => !existing[index]?._dirty);
-				if (toPut.length > 0) await db.items.bulkPut(toPut);
+				// Each read/dirty-check/write runs in one read-write transaction: a foreground
+				// refresh must not read a clean row, then overwrite a newer optimistic local edit
+				// (which sets `_dirty`) that landed between the read and write.
+				await db.transaction('rw', db.items, db.subItems, async () => {
+					const ids = items.map((item) => item.id);
+					const existing = await db.items.bulkGet(ids);
+					// Never clobber a row with an unacked local edit (`_dirty`) with a stale re-fetch.
+					const toPut = items.filter((_item, index) => !existing[index]?._dirty);
+					if (toPut.length > 0) await db.items.bulkPut(toPut);
 
-				// Same caching, one level down: sub-tasks arrive nested in each item's `subItems`
-				// here, but `sub-items.ts`'s offline helpers read/write them from their own flat
-				// `subItems` table (see `mergeDirtySubItems` above for why) — without this, that
-				// table is never populated for a sub-task that already existed before this device
-				// ever edited it, and any offline edit on it enqueues the same `expectedVersion: 0`
-				// footgun the comment above already covers for items.
-				const allSubItems = items.flatMap((item) => item.subItems ?? []);
-				if (allSubItems.length > 0) {
-					const subItemIds = allSubItems.map((subItem) => subItem.id);
-					const existingSubItems = await db.subItems.bulkGet(subItemIds);
-					const subItemsToPut = allSubItems.filter(
-						(_subItem, index) => !existingSubItems[index]?._dirty
-					);
-					if (subItemsToPut.length > 0) await db.subItems.bulkPut(subItemsToPut);
-				}
+					// Same caching, one level down: sub-tasks arrive nested in each item's `subItems`
+					// here, but `sub-items.ts`'s offline helpers read/write them from their own flat
+					// `subItems` table (see `mergeDirtySubItems` above for why) — without this, that
+					// table is never populated for a sub-task that already existed before this device
+					// ever edited it, and any offline edit on it enqueues the same `expectedVersion: 0`
+					// footgun the comment above already covers for items.
+					const allSubItems = items.flatMap((item) => item.subItems ?? []);
+					if (allSubItems.length > 0) {
+						const subItemIds = allSubItems.map((subItem) => subItem.id);
+						const existingSubItems = await db.subItems.bulkGet(subItemIds);
+						const subItemsToPut = allSubItems.filter(
+							(_subItem, index) => !existingSubItems[index]?._dirty
+						);
+						if (subItemsToPut.length > 0) await db.subItems.bulkPut(subItemsToPut);
+					}
+				});
 			});
 
 			// Merge local optimistic edits separately from the optional cache writes above: a failed
@@ -156,10 +161,12 @@ export function fetchRecentItems(listId: number): Promise<ItemDto[]> {
 			const items = await apiGet<ItemDto[]>(`/api/v1/lists/${listId}/items/recent`);
 			const db = getDb();
 			if (db) {
-				const ids = items.map((item) => item.id);
-				const existing = await db.items.bulkGet(ids);
-				const toPut = items.filter((_item, index) => !existing[index]?._dirty);
-				if (toPut.length > 0) await db.items.bulkPut(toPut);
+				await db.transaction('rw', db.items, async () => {
+					const ids = items.map((item) => item.id);
+					const existing = await db.items.bulkGet(ids);
+					const toPut = items.filter((_item, index) => !existing[index]?._dirty);
+					if (toPut.length > 0) await db.items.bulkPut(toPut);
+				});
 			}
 			return items;
 		},
