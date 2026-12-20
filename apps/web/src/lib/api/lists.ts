@@ -16,10 +16,18 @@ export function fetchLists(): Promise<ListDto[]> {
 	return withCacheFallback(async () => {
 		/* v8 ignore start */
 		const db = getDb();
-		// Snapshot which cached rows existed before this request started. Rows cached concurrently
-		// (e.g. a newly shared list fetched by fetchList) must not be pruned by an older list
-		// response that predates them.
-		const cachedIdsAtStart = db ? new Set((await db.lists.toArray()).map((row) => row.id)) : null;
+		// Snapshot each cached row's id + version before starting the server request. Rows cached
+		// or refreshed concurrently (e.g. a newly shared list fetched by fetchList) must not be
+		// pruned by an older list response that predates them. A failed snapshot read is treated
+		// as "skip pruning this request" so storage trouble never blocks the server fetch.
+		let cachedAtStart: Map<number, number> | null = null;
+		if (db) {
+			try {
+				cachedAtStart = new Map((await db.lists.toArray()).map((row) => [row.id, row.version]));
+			} catch {
+				cachedAtStart = null;
+			}
+		}
 		/* v8 ignore stop */
 		const lists = await apiGet<ListDto[]>('/api/v1/lists');
 		// Provably covered in isolation (run lists.spec.ts + lists-offline.spec.ts alone and
@@ -39,11 +47,19 @@ export function fetchLists(): Promise<ListDto[]> {
 						: { ...list, _localSortOrder: index };
 				});
 				if (toPut.length > 0) await db.lists.bulkPut(toPut);
-				// Prune only rows that were already cached when this request started and are no
-				// longer returned by the server (deleted, or no longer shared with this user).
-				const ids = new Set(lists.map((list) => list.id));
-				const staleIds = [...(cachedIdsAtStart ?? [])].filter((id) => !ids.has(id));
-				if (staleIds.length > 0) await db.lists.bulkDelete(staleIds);
+				// Prune only rows that were already cached when this request started, are no
+				// longer returned by the server, and haven't been refreshed to a newer version in
+				// the meantime.
+				if (cachedAtStart) {
+					const ids = new Set(lists.map((list) => list.id));
+					const candidates = [...cachedAtStart.keys()].filter((id) => !ids.has(id));
+					const current = await db.lists.bulkGet(candidates);
+					const staleIds = candidates.filter((id, index) => {
+						const row = current[index];
+						return row !== undefined && row.version === cachedAtStart.get(id);
+					});
+					if (staleIds.length > 0) await db.lists.bulkDelete(staleIds);
+				}
 			});
 		}
 		/* v8 ignore stop */

@@ -64,8 +64,9 @@ small adapter; the response to resume is identical on PWA and native.
   and a refreshed policy change invalidates the grant. List cache writes ignore responses older
   than the cached row's version so a background warmer cannot replace a newer passcode policy;
   fetchLists keeps a newer row's contents while still adopting the response's order, and prunes
-  only rows that existed before that request started so a newly cached list isn't deleted by an
-  older in-flight list response.
+  only rows that existed at the same version before that request started so a newly cached or
+  concurrently refreshed list isn't deleted by an older in-flight list response; a failed cache
+  snapshot skips pruning for that request instead of blocking the server fetch.
 - **Scope of this pass:** the shared lifecycle, fresh-read contract, realtime/flush/connectivity/
   background-sync consumers and the list-detail page (the reported screen). Other server-backed
   screens adopt the same `onAppResume` + fresh-read pattern in follow-ups without adding any

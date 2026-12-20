@@ -113,6 +113,44 @@ describe('fetchLists (cache hydration)', () => {
 		expect(b).toEqual(expect.objectContaining({ version: 2, _localSortOrder: 0 }));
 	});
 
+	it('still fetches from the server when the pre-request cache snapshot fails', async () => {
+		const db = getDb()!;
+		await db.lists.put(listRow(1, 'Old cached name'));
+		vi.spyOn(db.lists, 'toArray').mockRejectedValueOnce(new TypeError('IndexedDB failed'));
+		vi.mocked(apiGet).mockResolvedValue([{ ...listRow(1, 'Fresh server name'), version: 2 }]);
+
+		const result = await fetchLists();
+
+		expect(result).toEqual([expect.objectContaining({ name: 'Fresh server name', version: 2 })]);
+		expect(await db.lists.get(1)).toEqual(
+			expect.objectContaining({ name: 'Fresh server name', version: 2 })
+		);
+	});
+
+	it('does not prune a row refreshed by fetchList while fetchLists was in flight', async () => {
+		const db = getDb()!;
+		await db.lists.put({ ...listRow(2, 'Shared'), version: 1 });
+		let resolveFetchLists!: (rows: ReturnType<typeof listRow>[]) => void;
+		vi.mocked(apiGet)
+			.mockImplementationOnce(
+				() =>
+					new Promise((resolve) => {
+						resolveFetchLists = resolve;
+					})
+			)
+			.mockResolvedValueOnce({ ...listRow(2, 'Shared (updated)'), version: 2 });
+		const pending = fetchLists();
+		await expect.poll(() => vi.mocked(apiGet).mock.calls.length).toBe(1);
+
+		await fetchList(2);
+		resolveFetchLists([listRow(1, 'Groceries')]);
+		await pending;
+
+		expect(await db.lists.get(2)).toEqual(
+			expect.objectContaining({ version: 2, name: 'Shared (updated)' })
+		);
+	});
+
 	it('does not prune a list cached while an older fetchLists request was in flight', async () => {
 		let resolveFetchLists!: (rows: ReturnType<typeof listRow>[]) => void;
 		vi.mocked(apiGet)
