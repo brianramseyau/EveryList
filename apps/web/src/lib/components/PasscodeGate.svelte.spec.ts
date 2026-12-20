@@ -3,8 +3,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render } from 'vitest-browser-svelte';
 import type { ListDto } from '@everylist/shared';
 import type { BiometryAvailability } from '$lib/biometrics';
-import { buildPasscodeHash } from '$lib/passcode';
+import { buildPasscodeHash, verifyPasscode } from '$lib/passcode';
 import PasscodeGate from './PasscodeGate.svelte';
+
+vi.mock('$lib/passcode', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('$lib/passcode')>();
+	return { ...actual, verifyPasscode: vi.fn(actual.verifyPasscode) };
+});
 
 // The gate consumes $lib/biometrics's typed results, so the mock returns those
 // shapes directly (same seam as orientation.svelte.spec.ts mocking the plugin
@@ -292,6 +297,30 @@ describe('PasscodeGate.svelte', () => {
 		unmount();
 
 		resolveAuth?.('success');
+		await flushMicrotasks();
+
+		expect(onunlock).not.toHaveBeenCalled();
+	});
+
+	it('ignores a PIN verification that resolves after the gate unmounts', async () => {
+		let resolveVerify: ((ok: boolean) => void) | undefined;
+		vi.mocked(verifyPasscode).mockImplementationOnce(
+			() =>
+				new Promise((resolve) => {
+					resolveVerify = resolve;
+				})
+		);
+		const passcodeHash = await buildPasscodeHash('1234');
+		const onunlock = vi.fn();
+		const { unmount } = render(PasscodeGate, {
+			list: { ...baseList, passcodeHash },
+			onunlock
+		});
+		await page.getByLabelText('Passcode').fill('1234');
+		await page.getByRole('button', { name: 'Unlock' }).click();
+		unmount();
+
+		resolveVerify?.(true);
 		await flushMicrotasks();
 
 		expect(onunlock).not.toHaveBeenCalled();

@@ -70,11 +70,14 @@
 	// should never have been queueable in the first place, not just correctly rejected by the
 	// server after the fact.
 	const isViewer = $derived(list?.role === 'viewer');
-	// Not persisted anywhere — only lives for as long as this page stays mounted
-	// and foregrounded. Navigating away (e.g. back to the lists page), the tab
-	// going to the background, or closing the app all drop it, so the passcode
-	// is required again next time (see the `visibilitychange` handling below).
-	let unlocked = $state(false);
+	// A local unlock grant is bound to this list, its current passcode hash, and a foreground
+	// session epoch. Backgrounding bumps the epoch and clears the grant, so an in-flight
+	// verification from before the background transition cannot unlock a refreshed snapshot; a
+	// policy change (new/removed passcodeHash) or list change also invalidates the old grant.
+	let unlockSession = $state(0);
+	let unlockedGrantKey = $state<string | null>(null);
+	const unlockScopeKey = $derived(`${listId}:${list?.passcodeHash ?? ''}:${unlockSession}`);
+	const unlocked = $derived(unlockedGrantKey === unlockScopeKey || !list?.passcodeHash);
 	let categories = $state<CategoryDto[]>([]);
 	let items = $state<ItemDto[]>([]);
 	let stores = $state<StoreDto[]>([]);
@@ -602,12 +605,13 @@
 		}
 	}
 
-	// Backgrounding the app/tab re-locks a passcode-protected list even though
-	// this page stays mounted — leaving/closing already re-locks it for free
-	// since `unlocked` is plain, unpersisted component state that starts false
-	// on every fresh mount.
+	// Backgrounding the app/tab re-locks a passcode-protected list even though this page stays
+	// mounted — leaving/closing already re-locks it for free since the grant is unpersisted
+	// component state. Bumping the session epoch also remounts the gate (cancelling an in-flight
+	// PIN/biometric attempt) and invalidates its callback's grant key.
 	function lockOnHide() {
-		unlocked = false;
+		unlockedGrantKey = null;
+		unlockSession += 1;
 	}
 
 	// Called from every click that navigates into item edit or list settings —
@@ -1626,7 +1630,7 @@
 				</a>
 			{/snippet}
 
-			{#if list && !(list.passcodeHash && !unlocked) && !isViewer}
+			{#if list && unlocked && !isViewer}
 				<form class="flex items-center gap-2 print:hidden" onsubmit={handleAddItem}>
 					<div
 						class="flex shrink-0 items-center gap-2 overflow-hidden transition-all duration-200 {itemInputFocused
@@ -1690,7 +1694,10 @@
 			<Loader />
 		{:else if list}
 			{#if list.passcodeHash && !unlocked}
-				<PasscodeGate {list} onunlock={() => (unlocked = true)} />
+				{#key unlockScopeKey}
+					{@const unlockScope = unlockScopeKey}
+					<PasscodeGate {list} onunlock={() => (unlockedGrantKey = unlockScope)} />
+				{/key}
 			{:else}
 				{#if confirmMessage}
 					<!-- Centered over a darkened overlay rather than inline in the list flow —

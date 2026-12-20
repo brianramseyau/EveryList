@@ -22,14 +22,25 @@ export function fetchLists(): Promise<ListDto[]> {
 		// coverage-collection artifact documented on $lib/api/items.ts et al.
 		/* v8 ignore start */
 		if (db) {
-			await db.lists.bulkPut(lists.map((list, index) => ({ ...list, _localSortOrder: index })));
-			// Prune rows for lists no longer returned by the server (deleted, or no longer
-			// shared with this user) — otherwise a stale cached row lingers in Dexie forever
-			// and flashes back in on every subsequent cache-first paint of this page, even
-			// though the in-memory result here is already correct.
-			const ids = new Set(lists.map((list) => list.id));
-			const staleIds = (await db.lists.toArray()).map((row) => row.id).filter((id) => !ids.has(id));
-			if (staleIds.length > 0) await db.lists.bulkDelete(staleIds);
+			await db.transaction('rw', db.lists, async () => {
+				const rows = lists.map((list, index) => ({ ...list, _localSortOrder: index }));
+				const existing = await db.lists.bulkGet(rows.map((row) => row.id));
+				// An older response (e.g. the foreground warmer racing a fresh policy read) must
+				// not overwrite a newer cached row's passcode policy.
+				const toPut = rows.filter(
+					(row, index) => !existing[index] || row.version >= existing[index].version
+				);
+				if (toPut.length > 0) await db.lists.bulkPut(toPut);
+				// Prune rows for lists no longer returned by the server (deleted, or no longer
+				// shared with this user) — otherwise a stale cached row lingers in Dexie forever
+				// and flashes back in on every subsequent cache-first paint of this page, even
+				// though the in-memory result here is already correct.
+				const ids = new Set(lists.map((list) => list.id));
+				const staleIds = (await db.lists.toArray())
+					.map((row) => row.id)
+					.filter((id) => !ids.has(id));
+				if (staleIds.length > 0) await db.lists.bulkDelete(staleIds);
+			});
 		}
 		/* v8 ignore stop */
 		return lists;
@@ -48,10 +59,15 @@ export function fetchList(id: number, options: ReadOptions = {}): Promise<ListDt
 			await persistCache(async () => {
 				const db = getDb();
 				if (!db) return;
-				// Preserve this row's cached fetchLists-derived position — a single-row re-put
-				// must not silently jump it to the front of an offline fallback ordering.
-				const existing = await db.lists.get(id);
-				await db.lists.put({ ...list, _localSortOrder: existing?._localSortOrder });
+				await db.transaction('rw', db.lists, async () => {
+					const existing = await db.lists.get(id);
+					// A newer cached row (e.g. from a fresh page read) carries the newer passcode
+					// policy; an older background-warmer response must not replace it.
+					if (existing && list.version < existing.version) return;
+					// Preserve this row's cached fetchLists-derived position — a single-row re-put
+					// must not silently jump it to the front of an offline fallback ordering.
+					await db.lists.put({ ...list, _localSortOrder: existing?._localSortOrder });
+				});
 			});
 			return list;
 		},

@@ -124,6 +124,25 @@ describe('fetchList (cache hydration)', () => {
 		expect(cached?._localSortOrder).toBe(3);
 	});
 
+	it('keeps a newer cached passcode policy when an older response arrives later', async () => {
+		await getDb()!.lists.put({
+			...listRow(1, 'Groceries'),
+			passcodeHash: 'new-policy',
+			version: 5
+		});
+		vi.mocked(apiGet).mockResolvedValue({
+			...listRow(1, 'Groceries'),
+			passcodeHash: null,
+			version: 4
+		});
+
+		await fetchList(1);
+
+		const cached = await getDb()!.lists.get(1);
+		expect(cached?.passcodeHash).toBe('new-policy');
+		expect(cached?.version).toBe(5);
+	});
+
 	it('falls back to the cached row when the network fails', async () => {
 		vi.mocked(apiGet).mockResolvedValue(listRow(1, 'Groceries'));
 		await fetchList(1);

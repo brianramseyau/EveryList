@@ -112,6 +112,10 @@ vi.mock('$lib/offline/flush', () => ({
 	onFlushOutcome: vi.fn(() => vi.fn()),
 	onCreateRejected: vi.fn(() => vi.fn())
 }));
+vi.mock('$lib/passcode', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('$lib/passcode')>();
+	return { ...actual, verifyPasscode: vi.fn(actual.verifyPasscode) };
+});
 vi.mock('$lib/pwa/badge', () => ({ refreshBadgeCount: vi.fn() }));
 vi.mock('$lib/open-external-link', () => ({ openExternalLink: vi.fn() }));
 
@@ -4015,6 +4019,56 @@ describe('List detail +page.svelte', () => {
 
 		await expect.element(page.getByText('This list is locked')).toBeInTheDocument();
 		Object.defineProperty(document, 'hidden', { value: false, configurable: true });
+	});
+
+	it('revokes an in-flight passcode verification when the app backgrounds', async () => {
+		const { buildPasscodeHash, verifyPasscode } = await import('$lib/passcode');
+		const passcodeHash = await buildPasscodeHash('1234');
+		let resolveVerify: ((ok: boolean) => void) | undefined;
+		vi.mocked(verifyPasscode).mockImplementationOnce(
+			() =>
+				new Promise((resolve) => {
+					resolveVerify = resolve;
+				})
+		);
+		vi.mocked(fetchList).mockResolvedValue({ ...list, passcodeHash });
+		render(ListDetailPage);
+		await expect.element(page.getByText('This list is locked')).toBeInTheDocument();
+		await page.getByLabelText('Passcode').fill('1234');
+		await page.getByRole('button', { name: 'Unlock' }).click();
+
+		setHidden(true);
+		resolveVerify?.(true);
+		await new Promise((resolve) => setTimeout(resolve, 0));
+
+		await expect.element(page.getByText('This list is locked')).toBeInTheDocument();
+		await expect
+			.element(page.getByText('Nothing here yet. Add your first item above.'))
+			.not.toBeInTheDocument();
+		expect(page.getByLabelText('Passcode')).toHaveValue('');
+		setHidden(false);
+	});
+
+	it('re-locks when a refresh brings a different passcode policy', async () => {
+		const { buildPasscodeHash } = await import('$lib/passcode');
+		const passcodeHash = await buildPasscodeHash('1234');
+		const changedHash = await buildPasscodeHash('5678');
+		vi.mocked(fetchList).mockResolvedValue({ ...list, passcodeHash });
+		render(ListDetailPage);
+		await expect.element(page.getByText('This list is locked')).toBeInTheDocument();
+		await page.getByLabelText('Passcode').fill('1234');
+		await page.getByRole('button', { name: 'Unlock' }).click();
+		await expect
+			.element(page.getByText('Nothing here yet. Add your first item above.'))
+			.toBeInTheDocument();
+
+		vi.mocked(fetchList).mockResolvedValue({ ...list, passcodeHash: changedHash });
+		await resumeApp();
+
+		await expect.element(page.getByText('This list is locked')).toBeInTheDocument();
+		await expect
+			.element(page.getByText('Nothing here yet. Add your first item above.'))
+			.not.toBeInTheDocument();
 	});
 
 	it('stays unlocked on a visibilitychange while the tab is still visible', async () => {

@@ -58,7 +58,11 @@ small adapter; the response to resume is identical on PWA and native.
   and the background cache warmer runs on PWA and native alike. Connectivity also pings on resume
   and exposes a server-reachable listener.
 - **Passcode locking consumes the shared background signal**, removing the list page's direct
-  DOM listener. This also closes the native gap where backgrounding did not re-lock the list.
+  DOM listener. This also closes the native gap where backgrounding did not re-lock the list. An
+  unlock grant is bound to the list, current `passcodeHash` and a foreground session epoch:
+  backgrounding bumps the epoch (remounting/cancelling the gate and its in-flight verification)
+  and a refreshed policy change invalidates the grant. List cache writes ignore responses older
+  than the cached row's version so a background warmer cannot replace a newer passcode policy.
 - **Scope of this pass:** the shared lifecycle, fresh-read contract, realtime/flush/connectivity/
   background-sync consumers and the list-detail page (the reported screen). Other server-backed
   screens adopt the same `onAppResume` + fresh-read pattern in follow-ups without adding any
