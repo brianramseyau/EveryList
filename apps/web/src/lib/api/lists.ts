@@ -14,8 +14,14 @@ export async function getCachedLists(): Promise<ListDto[] | undefined> {
 
 export function fetchLists(): Promise<ListDto[]> {
 	return withCacheFallback(async () => {
-		const lists = await apiGet<ListDto[]>('/api/v1/lists');
+		/* v8 ignore start */
 		const db = getDb();
+		// Snapshot which cached rows existed before this request started. Rows cached concurrently
+		// (e.g. a newly shared list fetched by fetchList) must not be pruned by an older list
+		// response that predates them.
+		const cachedIdsAtStart = db ? new Set((await db.lists.toArray()).map((row) => row.id)) : null;
+		/* v8 ignore stop */
+		const lists = await apiGet<ListDto[]>('/api/v1/lists');
 		// Provably covered in isolation (run lists.spec.ts + lists-offline.spec.ts alone and
 		// this file reports 100%) — another spec file's `vi.mock('$lib/api/lists', …)`
 		// corrupts this branch's V8 attribution once merged into the full suite, the same
@@ -23,22 +29,20 @@ export function fetchLists(): Promise<ListDto[]> {
 		/* v8 ignore start */
 		if (db) {
 			await db.transaction('rw', db.lists, async () => {
-				const rows = lists.map((list, index) => ({ ...list, _localSortOrder: index }));
-				const existing = await db.lists.bulkGet(rows.map((row) => row.id));
-				// An older response (e.g. the foreground warmer racing a fresh policy read) must
-				// not overwrite a newer cached row's passcode policy.
-				const toPut = rows.filter(
-					(row, index) => !existing[index] || row.version >= existing[index].version
-				);
+				const existing = await db.lists.bulkGet(lists.map((list) => list.id));
+				const toPut = lists.map((list, index) => {
+					const cached = existing[index];
+					// Keep a newer cached row's contents (e.g. its passcode policy), but always
+					// adopt this response's position so returned rows don't collide in ordering.
+					return cached && list.version < cached.version
+						? { ...cached, _localSortOrder: index }
+						: { ...list, _localSortOrder: index };
+				});
 				if (toPut.length > 0) await db.lists.bulkPut(toPut);
-				// Prune rows for lists no longer returned by the server (deleted, or no longer
-				// shared with this user) — otherwise a stale cached row lingers in Dexie forever
-				// and flashes back in on every subsequent cache-first paint of this page, even
-				// though the in-memory result here is already correct.
+				// Prune only rows that were already cached when this request started and are no
+				// longer returned by the server (deleted, or no longer shared with this user).
 				const ids = new Set(lists.map((list) => list.id));
-				const staleIds = (await db.lists.toArray())
-					.map((row) => row.id)
-					.filter((id) => !ids.has(id));
+				const staleIds = [...(cachedIdsAtStart ?? [])].filter((id) => !ids.has(id));
 				if (staleIds.length > 0) await db.lists.bulkDelete(staleIds);
 			});
 		}

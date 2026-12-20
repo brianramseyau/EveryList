@@ -89,6 +89,50 @@ describe('fetchLists (cache hydration)', () => {
 		expect(result[result.length - 1].id).toBe(1);
 	});
 
+	it('keeps a newer cached row while adopting the response ordering', async () => {
+		const db = getDb()!;
+		await db.lists.put({
+			...listRow(1, 'A'),
+			passcodeHash: 'new-policy',
+			version: 5,
+			_localSortOrder: 0
+		});
+		await db.lists.put({ ...listRow(2, 'B'), version: 1, _localSortOrder: 2 });
+		vi.mocked(apiGet).mockResolvedValue([
+			{ ...listRow(2, 'B'), version: 2 },
+			{ ...listRow(1, 'A'), version: 4, passcodeHash: null }
+		]);
+
+		await fetchLists();
+
+		const a = await db.lists.get(1);
+		const b = await db.lists.get(2);
+		expect(a).toEqual(
+			expect.objectContaining({ version: 5, passcodeHash: 'new-policy', _localSortOrder: 1 })
+		);
+		expect(b).toEqual(expect.objectContaining({ version: 2, _localSortOrder: 0 }));
+	});
+
+	it('does not prune a list cached while an older fetchLists request was in flight', async () => {
+		let resolveFetchLists!: (rows: ReturnType<typeof listRow>[]) => void;
+		vi.mocked(apiGet)
+			.mockImplementationOnce(
+				() =>
+					new Promise((resolve) => {
+						resolveFetchLists = resolve;
+					})
+			)
+			.mockResolvedValueOnce(listRow(2, 'Newly shared'));
+		const pending = fetchLists();
+		await expect.poll(() => vi.mocked(apiGet).mock.calls.length).toBe(1);
+
+		await fetchList(2);
+		resolveFetchLists([listRow(1, 'Groceries')]);
+		await pending;
+
+		expect(await getDb()!.lists.get(2)).toBeDefined();
+	});
+
 	it('prunes a cached list that the server no longer returns (deleted elsewhere)', async () => {
 		vi.mocked(apiGet).mockResolvedValue([listRow(1, 'Groceries'), listRow(2, 'Chores')]);
 		await fetchLists();

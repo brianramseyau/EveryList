@@ -4049,7 +4049,12 @@ describe('List detail +page.svelte', () => {
 		setHidden(false);
 	});
 
-	it('re-locks when a refresh brings a different passcode policy', async () => {
+	it('re-locks when a foreground refresh brings a different passcode policy', async () => {
+		let handler: (event: SyncEventDto) => void = () => {};
+		vi.mocked(subscribeToList).mockImplementation((_id, onEvent) => {
+			handler = onEvent;
+			return vi.fn();
+		});
 		const { buildPasscodeHash } = await import('$lib/passcode');
 		const passcodeHash = await buildPasscodeHash('1234');
 		const changedHash = await buildPasscodeHash('5678');
@@ -4062,8 +4067,10 @@ describe('List detail +page.svelte', () => {
 			.element(page.getByText('Nothing here yet. Add your first item above.'))
 			.toBeInTheDocument();
 
-		vi.mocked(fetchList).mockResolvedValue({ ...list, passcodeHash: changedHash });
-		await resumeApp();
+		// Stay in the foreground: a realtime update refreshes the snapshot with a new policy,
+		// which must invalidate the existing unlock grant by itself.
+		vi.mocked(fetchList).mockResolvedValue({ ...list, passcodeHash: changedHash, version: 2 });
+		handler({ entityType: 'list', entityId: 1, op: 'update', payload: null, version: 2 });
 
 		await expect.element(page.getByText('This list is locked')).toBeInTheDocument();
 		await expect
