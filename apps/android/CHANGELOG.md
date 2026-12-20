@@ -21,6 +21,20 @@ tag; see `foundational/PLAN_35_PHASE_NATIVE_RELEASE_STREAMS.md`). Each entry has
 `pnpm prepare-android-release android-vX.Y.Z` refuses to bump versions until this file has an
 entry for `vX.Y.Z`, so write (or update) the entry on the release branch before bumping.
 
+## v1.8.8
+
+<!-- whats-new:start -->
+Returning to the app now catches up on changes made while it was closed or in the background. Open lists silently refresh from the server on both the PWA and native apps, missed live updates reconnect, offline edits flush on resume, and passcode-protected lists re-lock when you leave. A failed refresh retries automatically once the server is reachable.
+<!-- whats-new:end -->
+
+- **Foreground sync reconciliation** (#307) — returning to a list now rebuilds the live connection and silently refreshes it from the server on both the PWA and native apps, so items added while the app was closed or in the background appear without a manual refresh. Cached first paint reconciles as soon as the server is reachable.
+- **Resilient refreshes** (#307) — a failed refresh keeps the current screen and retries quietly when the server is next reachable; concurrent server loads are superseded cleanly, and stale responses or optimistic offline edits can't overwrite newer data.
+- **Resume behaviour across platforms** (#307) — queued offline edits flush on resume, cached lists warm on both PWA and native, and connectivity pings on resume.
+- **Passcode protection** (#307) — passcode-protected lists now re-lock on background across both PWA and native, and a changed passcode policy invalidates an earlier unlock.
+- **More reliable live updates** (#307) — realtime subscriptions reconnect after resume with retries, coalesced channel cleanup, and a follow-up refresh once reconnected.
+
+**Upgrading:** this build carries the updated web client (server `v1.8.6`). No Android-side schema change and no server migration; it works against existing servers.
+
 ## v1.8.7
 
 <!-- whats-new:start -->
