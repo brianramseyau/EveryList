@@ -1030,4 +1030,82 @@ describe('realtime', () => {
 		expect(secondEvents).toHaveBeenCalledWith(event);
 		unsubscribeSecond();
 	});
+
+	it('keeps cleanup responsibility when a waiting remount leaves before attaching', async () => {
+		let xCreated = false;
+		let xDeleted = false;
+		let createCalls = 0;
+		let deleteCalls = 0;
+		let cleanupDeletes = 0;
+		let resolveFirstCreate!: () => void;
+		let finishRemoval!: () => void;
+		const x = {
+			get isCreated() {
+				return xCreated;
+			},
+			get isDeleted() {
+				return xDeleted;
+			},
+			onMessage: vi.fn(() => () => {}),
+			create: vi.fn(() => {
+				createCalls += 1;
+				if (createCalls === 1) {
+					return new Promise<void>((resolve) => {
+						resolveFirstCreate = () => {
+							xCreated = true;
+							xDeleted = false;
+							ackSubscription('list/1');
+							resolve();
+						};
+					});
+				}
+				xCreated = true;
+				ackSubscription('list/1');
+				return Promise.resolve();
+			}),
+			forceCreate: vi.fn(async () => {}),
+			delete: vi.fn(async () => {
+				deleteCalls += 1;
+				if (deleteCalls === 1) return;
+				if (deleteCalls === 2) {
+					await new Promise<void>((resolve) => {
+						finishRemoval = () => {
+							xCreated = false;
+							xDeleted = true;
+							resolve();
+						};
+					});
+					return;
+				}
+				if (!xCreated) return;
+				xCreated = false;
+				xDeleted = true;
+				cleanupDeletes += 1;
+			})
+		};
+		subscription.mockReturnValue(x);
+
+		const firstUnsubscribe = subscribeToList(1, vi.fn());
+		setHidden(true);
+		setHidden(false);
+		const resume = flushAppLifecycleForTesting();
+		await resume;
+		expect(createCalls).toBe(2);
+		expect(xCreated).toBe(true);
+
+		firstUnsubscribe();
+		expect(deleteCalls).toBe(2);
+
+		const secondUnsubscribe = subscribeToList(1, vi.fn());
+		secondUnsubscribe();
+		finishRemoval();
+		await new Promise((resolve) => setTimeout(resolve, 0));
+
+		resolveFirstCreate();
+		await new Promise((resolve) => setTimeout(resolve, 0));
+
+		expect(subscription).toHaveBeenCalledTimes(1);
+		expect(deleteCalls).toBe(3);
+		expect(cleanupDeletes).toBe(1);
+	});
 });

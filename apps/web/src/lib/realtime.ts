@@ -143,7 +143,6 @@ export function subscribeToList(
 	const transmit = client;
 	const channel = `list/${listId}`;
 	const owner = Symbol();
-	channelOwners.set(channel, owner);
 
 	let disposed = false;
 	let reconnectTask: Promise<boolean> | null = null;
@@ -162,6 +161,9 @@ export function subscribeToList(
 	}
 
 	function attach(target: ChannelSubscription) {
+		// Claim the channel only once this mount actually has a subscription to own; a remount
+		// still waiting behind an old removal must not suppress the earlier mount's cleanup.
+		channelOwners.set(channel, owner);
 		subscription = target;
 		offMessage = target.onMessage<SyncEventDto>(onEvent);
 	}
