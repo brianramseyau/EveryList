@@ -103,9 +103,10 @@ small adapter; the response to resume is identical on PWA and native.
 - **`realtime.ts`** — removes the Capacitor-specific listener. Every platform resubscribes on
   `onAppResume`. Pending removals are tracked per channel across reconnects, disposal and remount:
   only one delete runs per channel, a remount waits for a pending removal before creating its
-  subscription, and each resume still waits at most 2s. Subscription ownership is tracked per
-  mount so a disposed mount's late cleanup cannot delete a subscription a successor adopted after
-  reusing Transmit's cached object. Replacement opens only after removal settles; if delete
+  subscription, and each resume still waits at most 2s. Channel ownership is tracked per mount so
+  a disposed mount's late cleanup cannot delete a subscription a successor now owns, whether it
+  adopted Transmit's cached object or received a fresh one after a slow create re-created the old
+  object. Replacement opens only after removal settles; if delete
   resolved without removing the cached subscription (lost response / non-OK), the cached object is
   re-subscribed with `forceCreate()`. Success is confirmed only by a fresh Transmit
   `onSubscription` acknowledgement for that channel — a reused subscription's old `isCreated` flag
@@ -135,7 +136,8 @@ small adapter; the response to resume is identical on PWA and native.
   refresh; unsubscribe on destroy.
 - `loadAll` is latest-trigger-wins with an AbortController and 8s deadline. A new load aborts the
   previous one and bumps the generation; stale responses/rejections are discarded before applying
-  state or touching the retry flag. Leaving the page aborts the active load. Initial mount may use
+  state or touching the retry flag. Leaving the page aborts the active load, and a queued resume
+  callback copied by the lifecycle dispatcher before teardown is refused at the `loadAll` entry. Initial mount may use
   cache fallback (`fresh: false`); all post-mount refreshes use fresh reads. A rejected first-paint
   cache read is treated as a cache miss and still continues to the network.
 - Refreshed list/category/item/store data is committed as soon as it arrives; store settings and

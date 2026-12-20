@@ -106,12 +106,12 @@ function subscriptionAckCount(channel: string): number {
  * the late removal evict the replacement, silently stopping live delivery. */
 const pendingRemovals = new Map<string, Promise<void>>();
 
-/** The mount that currently owns each subscription object. A disposed mount's late cleanup must
- * not delete a subscription a successor mount already adopted after reusing the cached Transmit
- * object (delete() on a still-pending subscription resolves without creating anything, so the
- * successor can look up the same object before the first mount's create() finishes). Keyed weakly
- * by the subscription so ownership entries do not accumulate for visited lists. */
-let subscriptionOwners = new WeakMap<ChannelSubscription, symbol>();
+/** The mount that currently owns each channel. A disposed mount's late cleanup must not delete a
+ * subscription a successor mount now owns — whether it adopted the same cached Transmit object or
+ * Transmit handed the successor a fresh object after the old one was removed and then re-created
+ * by a slow in-flight subscribe response. Ownership is per channel because Transmit caches by
+ * channel key, and a late delete of an old object would evict the successor's channel entry. */
+const channelOwners = new Map<string, symbol>();
 
 /** Background subscription retry timers, tracked so the test reset can stop any still pending. */
 const retryTimers = new Set<ReturnType<typeof setTimeout>>();
@@ -143,6 +143,7 @@ export function subscribeToList(
 	const transmit = client;
 	const channel = `list/${listId}`;
 	const owner = Symbol();
+	channelOwners.set(channel, owner);
 
 	let disposed = false;
 	let reconnectTask: Promise<boolean> | null = null;
@@ -156,13 +157,12 @@ export function subscribeToList(
 	let retryTimer: ReturnType<typeof setTimeout> | null = null;
 	let wakeRetry: (() => void) | null = null;
 
-	function isOwner(target: ChannelSubscription): boolean {
-		return subscriptionOwners.get(target) === owner;
+	function isOwner(): boolean {
+		return channelOwners.get(channel) === owner;
 	}
 
 	function attach(target: ChannelSubscription) {
 		subscription = target;
-		subscriptionOwners.set(target, owner);
 		offMessage = target.onMessage<SyncEventDto>(onEvent);
 	}
 
@@ -225,7 +225,7 @@ export function subscribeToList(
 		// after a successful create() settles — unless a successor mount has adopted this
 		// channel's cached subscription and now owns its lifecycle.
 		void opened.finally(() => {
-			if (disposed && isOwner(target)) void deleteSubscription(channel, target);
+			if (disposed && isOwner()) void deleteSubscription(channel, target);
 		});
 		return opened;
 	}
@@ -314,7 +314,7 @@ export function subscribeToList(
 		offMessage?.();
 		offMessage = null;
 		cancelActiveOpen();
-		if (subscription && isOwner(subscription)) void deleteSubscription(channel, subscription);
+		if (subscription && isOwner()) void deleteSubscription(channel, subscription);
 		subscription = null;
 	};
 }
@@ -324,7 +324,7 @@ export function resetRealtimeClientForTesting(): void {
 	client?.close();
 	client = null;
 	pendingRemovals.clear();
-	subscriptionOwners = new WeakMap();
+	channelOwners.clear();
 	subscribeAcks.clear();
 	for (const timer of retryTimers) clearTimeout(timer);
 	retryTimers.clear();

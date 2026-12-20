@@ -414,6 +414,9 @@
 	 * generation, so a slow/discarded response can neither hold the queue nor overwrite newer
 	 * state. Each load also has its own deadline, so nothing can block recovery indefinitely. */
 	function loadAll(options: LoadOptions): Promise<boolean> {
+		// A resume listener copied before teardown can still run after onDestroy; do not start a
+		// new load for an unmounted page or bump the generation the teardown just invalidated.
+		if (destroyed) return Promise.resolve(false);
 		const generation = ++loadGeneration;
 		activeLoadController?.abort();
 		const controller = new AbortController();

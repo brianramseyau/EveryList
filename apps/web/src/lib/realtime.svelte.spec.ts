@@ -947,4 +947,87 @@ describe('realtime', () => {
 
 		expect(create).toHaveBeenCalledTimes(1);
 	});
+
+	it('does not evict a successor channel entry when a late create re-creates the old object', async () => {
+		let xCreated = false;
+		let xDeleted = false;
+		let resolveXCreate!: () => void;
+		const x = {
+			get isCreated() {
+				return xCreated;
+			},
+			get isDeleted() {
+				return xDeleted;
+			},
+			onMessage: vi.fn(() => () => {}),
+			create: vi.fn(
+				() =>
+					new Promise<void>((resolve) => {
+						resolveXCreate = () => {
+							xCreated = true;
+							ackSubscription('list/1');
+							resolve();
+						};
+					})
+			),
+			forceCreate: vi.fn(async () => {}),
+			delete: vi.fn(async () => {
+				if (!xCreated || xDeleted) return;
+				xCreated = false;
+				xDeleted = true;
+			})
+		};
+		const handlers = new Set<(event: SyncEventDto) => void>();
+		let yCreated = false;
+		let yDeleted = false;
+		const y = {
+			get isCreated() {
+				return yCreated;
+			},
+			get isDeleted() {
+				return yDeleted;
+			},
+			onMessage: vi.fn((handler: (event: SyncEventDto) => void) => {
+				handlers.add(handler);
+				return () => handlers.delete(handler);
+			}),
+			create: vi.fn(async () => {
+				yCreated = true;
+				ackSubscription('list/1');
+			}),
+			forceCreate: vi.fn(async () => {}),
+			delete: vi.fn(async () => {
+				yDeleted = true;
+			})
+		};
+		subscription.mockReturnValueOnce(x).mockReturnValueOnce(y);
+		const unsubscribeFirst = subscribeToList(1, vi.fn());
+		unsubscribeFirst();
+		await new Promise((resolve) => setTimeout(resolve, 0));
+
+		const secondEvents = vi.fn();
+		const unsubscribeSecond = subscribeToList(1, secondEvents);
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(y.create).toHaveBeenCalledTimes(1);
+		expect(yDeleted).toBe(false);
+
+		// The old mount's slow create now succeeds and marks X created after Y owns the channel.
+		resolveXCreate();
+		await new Promise((resolve) => setTimeout(resolve, 0));
+
+		// X.delete was only the initial no-op while X was pending; no late delete evicted Y.
+		expect(x.delete).toHaveBeenCalledTimes(1);
+		expect(xDeleted).toBe(false);
+		expect(yDeleted).toBe(false);
+		const event = {
+			entityType: 'item',
+			entityId: 1,
+			op: 'create',
+			payload: null,
+			version: 1
+		} as SyncEventDto;
+		for (const handler of handlers) handler(event);
+		expect(secondEvents).toHaveBeenCalledWith(event);
+		unsubscribeSecond();
+	});
 });

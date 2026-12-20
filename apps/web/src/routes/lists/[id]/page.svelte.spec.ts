@@ -138,7 +138,7 @@ const { openExternalLink } = await import('$lib/open-external-link');
 const { getDb, resetDbForTesting } = await import('$lib/offline/db');
 const { onConflict, onFlushOutcome, onCreateRejected } = await import('$lib/offline/flush');
 const { goto } = await import('$app/navigation');
-const { flushAppLifecycleForTesting, resetAppLifecycleForTesting } =
+const { flushAppLifecycleForTesting, onAppResume, resetAppLifecycleForTesting } =
 	await import('$lib/app-lifecycle');
 const ListDetailPage = (await import('./+page.svelte')).default;
 
@@ -3675,6 +3675,37 @@ describe('List detail +page.svelte', () => {
 		unmount();
 
 		expect(loadSignal?.aborted).toBe(true);
+	});
+
+	it('does not start a queued resume load after unmount', async () => {
+		const gate = deferred<void>();
+		let gateStarted!: () => void;
+		const started = new Promise<void>((resolve) => {
+			gateStarted = resolve;
+		});
+		const unsubscribeGate = onAppResume(async () => {
+			gateStarted();
+			await gate.promise;
+		});
+		const rendered = render(ListDetailPage);
+		await expect
+			.element(page.getByText('Nothing here yet. Add your first item above.'))
+			.toBeInTheDocument();
+		const listCalls = vi.mocked(fetchList).mock.calls.length;
+		const itemCalls = vi.mocked(fetchItems).mock.calls.length;
+
+		setHidden(true);
+		setHidden(false);
+		const dispatch = flushAppLifecycleForTesting();
+		await started;
+		rendered.unmount();
+		gate.resolve();
+		await dispatch;
+		await new Promise((resolve) => setTimeout(resolve, 0));
+
+		expect(fetchList).toHaveBeenCalledTimes(listCalls);
+		expect(fetchItems).toHaveBeenCalledTimes(itemCalls);
+		unsubscribeGate();
 	});
 
 	it('ignores a cached first paint that resolves after the page unmounts', async () => {
