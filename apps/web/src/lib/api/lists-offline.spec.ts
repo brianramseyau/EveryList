@@ -218,11 +218,12 @@ describe('fetchList (cache hydration)', () => {
 			version: 4
 		});
 
-		await fetchList(1);
+		const result = await fetchList(1);
 
 		const cached = await getDb()!.lists.get(1);
 		expect(cached?.passcodeHash).toBe('new-policy');
 		expect(cached?.version).toBe(5);
+		expect(result).toEqual(expect.objectContaining({ passcodeHash: 'new-policy', version: 5 }));
 	});
 
 	it('falls back to the cached row when the network fails', async () => {

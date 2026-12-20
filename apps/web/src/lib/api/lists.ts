@@ -76,20 +76,25 @@ export function fetchList(id: number, options: ReadOptions = {}): Promise<ListDt
 	return withCacheFallback(
 		async () => {
 			const list = await readJson<ListDto>(`/api/v1/lists/${id}`, options);
+			let result: ListDto = list;
 			await persistCache(async () => {
 				const db = getDb();
 				if (!db) return;
 				await db.transaction('rw', db.lists, async () => {
 					const existing = await db.lists.get(id);
 					// A newer cached row (e.g. from a fresh page read) carries the newer passcode
-					// policy; an older background-warmer response must not replace it.
-					if (existing && list.version < existing.version) return;
+					// policy; an older background-warmer response must not replace it — or be shown
+					// to the page in place of it.
+					if (existing && list.version < existing.version) {
+						result = existing;
+						return;
+					}
 					// Preserve this row's cached fetchLists-derived position — a single-row re-put
 					// must not silently jump it to the front of an offline fallback ordering.
 					await db.lists.put({ ...list, _localSortOrder: existing?._localSortOrder });
 				});
 			});
-			return list;
+			return result;
 		},
 		() => getCachedList(id),
 		options
