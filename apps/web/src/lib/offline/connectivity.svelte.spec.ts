@@ -7,8 +7,11 @@ vi.mock('$lib/offline/sync-queue', () => ({ pendingMutations: vi.fn().mockResolv
 const { fetchPing } = await import('$lib/api/ping');
 const { onFlushOutcome } = await import('$lib/offline/flush');
 const { pendingMutations } = await import('$lib/offline/sync-queue');
+const { flushAppLifecycleForTesting, resetAppLifecycleForTesting } =
+	await import('$lib/app-lifecycle');
 const {
 	connectivity,
+	onServerReachable,
 	startConnectivityMonitor,
 	resetConnectivityForTesting,
 	setServerUnavailableForTesting
@@ -28,10 +31,14 @@ describe('connectivity', () => {
 			return vi.fn();
 		});
 		Object.defineProperty(globalThis.navigator, 'onLine', { value: true, configurable: true });
+		resetAppLifecycleForTesting();
+		Object.defineProperty(document, 'hidden', { value: false, configurable: true });
 	});
 
 	afterEach(() => {
 		resetConnectivityForTesting();
+		resetAppLifecycleForTesting();
+		Object.defineProperty(document, 'hidden', { value: false, configurable: true });
 		flushListener = null;
 		vi.useRealTimers();
 		vi.resetAllMocks();
@@ -52,6 +59,34 @@ describe('connectivity', () => {
 
 		expect(connectivity.serverUnavailable).toBe(true);
 		expect(connectivity.lastSuccessfulSyncAt).toBeNull();
+	});
+
+	it('notifies server-reachable listeners on a successful ping even while mutations are draining', async () => {
+		vi.mocked(pendingMutations).mockResolvedValue([{ id: 1 } as never]);
+		setServerUnavailableForTesting(true);
+		const listener = vi.fn();
+		const off = onServerReachable(listener);
+
+		await connectivity.pingNow();
+
+		expect(listener).toHaveBeenCalledTimes(1);
+		off();
+		await connectivity.pingNow();
+		expect(listener).toHaveBeenCalledTimes(1);
+	});
+
+	it('pings when the app resumes through the shared lifecycle', async () => {
+		startConnectivityMonitor();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(fetchPing).toHaveBeenCalledTimes(1);
+
+		Object.defineProperty(document, 'hidden', { value: true, configurable: true });
+		document.dispatchEvent(new Event('visibilitychange'));
+		Object.defineProperty(document, 'hidden', { value: false, configurable: true });
+		document.dispatchEvent(new Event('visibilitychange'));
+		await flushAppLifecycleForTesting();
+
+		expect(fetchPing).toHaveBeenCalledTimes(2);
 	});
 
 	it('reports unavailable after a failed ping', async () => {

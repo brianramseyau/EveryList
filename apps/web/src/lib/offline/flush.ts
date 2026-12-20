@@ -1,5 +1,6 @@
 import type { CategoryDto, StoreCategoryOrderDto } from '@everylist/shared';
 import { ApiError, apiDelete, apiPatch, apiPost } from '$lib/api/client';
+import { onAppResume } from '$lib/app-lifecycle';
 import { getDb, removeCachedSubItem, takeTempRow, type QueuedMutation } from './db';
 // V8's coverage instrumentation attributes a phantom, permanently-uninvoked function entry to
 // this import statement (a `vi.mock`-related artifact — see the identical class of issue
@@ -349,6 +350,7 @@ export async function flushQueue(): Promise<void> {
 let scheduled: ReturnType<typeof setTimeout> | null = null;
 let backoffAttempt = 0;
 let started = false;
+let offResume: (() => void) | null = null;
 
 function backoffDelay(): number {
 	const exponential = BASE_DELAY_MS * 2 ** backoffAttempt;
@@ -406,6 +408,12 @@ export function startFlushLoop(): void {
 		backoffAttempt = 0;
 		void attemptFlush();
 	});
+	// Resuming from the background is the shared PWA/native equivalent of coming back online:
+	// timers and `online` events were suspended with the page, so try queued work immediately.
+	offResume = onAppResume(() => {
+		backoffAttempt = 0;
+		void attemptFlush();
+	});
 
 	// Background Sync (`ServiceWorkerRegistration.sync`) isn't in TS's DOM lib — it's still a
 	// non-standard, Chromium-only API — so it's accessed via an ad hoc interface and optional
@@ -426,6 +434,8 @@ export function startFlushLoop(): void {
 
 /** Test-only: resets the module-level scheduling state between specs. */
 export function resetFlushLoopForTesting(): void {
+	offResume?.();
+	offResume = null;
 	if (scheduled) clearTimeout(scheduled);
 	scheduled = null;
 	backoffAttempt = 0;

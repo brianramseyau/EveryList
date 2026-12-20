@@ -19,10 +19,13 @@ vi.mock('$lib/offline/connectivity.svelte', () => ({
 		}
 	}
 }));
-vi.mock('@capacitor/core', () => ({
-	Capacitor: { isNativePlatform: vi.fn().mockReturnValue(false) }
+let resumeListener: (() => void | Promise<void>) | null = null;
+vi.mock('$lib/app-lifecycle', () => ({
+	onAppResume: vi.fn((listener: () => void | Promise<void>) => {
+		resumeListener = listener;
+		return vi.fn();
+	})
 }));
-vi.mock('@capacitor/app', () => ({ App: { addListener: vi.fn() } }));
 
 const { fetchLists, fetchList } = await import('$lib/api/lists');
 const { fetchFolders } = await import('$lib/api/folders');
@@ -32,8 +35,6 @@ const { fetchItems, fetchRecentItems } = await import('$lib/api/items');
 const { fetchFavorites } = await import('$lib/api/favorites');
 const { fetchStores, fetchStoreCategoryOrder } = await import('$lib/api/stores');
 const { getSelectedStoreSettings } = await import('$lib/api/selected-store');
-const { Capacitor } = await import('@capacitor/core');
-const { App } = await import('@capacitor/app');
 const connectivityModule = await import('$lib/offline/connectivity.svelte');
 const { startBackgroundSync, resetBackgroundSyncForTesting } = await import('./background-sync');
 
@@ -70,12 +71,13 @@ describe('background-sync', () => {
 		vi.mocked(fetchStores).mockResolvedValue([]);
 		vi.mocked(fetchStoreCategoryOrder).mockResolvedValue([]);
 		vi.mocked(getSelectedStoreSettings).mockResolvedValue({ storeId: null, filter: 'store' });
-		vi.mocked(Capacitor.isNativePlatform).mockReturnValue(false);
+		resumeListener = null;
 		vi.spyOn(connectivityModule.connectivity, 'serverUnavailable', 'get').mockReturnValue(false);
 	});
 
 	afterEach(() => {
 		resetBackgroundSyncForTesting();
+		resumeListener = null;
 		delete (globalThis as { window?: unknown }).window;
 		vi.useRealTimers();
 		vi.resetAllMocks();
@@ -152,45 +154,14 @@ describe('background-sync', () => {
 		expect(fetchItems).toHaveBeenCalledWith(2);
 	});
 
-	it('registers an appStateChange listener on native and syncs on resume', async () => {
-		vi.mocked(Capacitor.isNativePlatform).mockReturnValue(true);
-		let stateHandler: ((state: { isActive: boolean }) => void) | undefined;
-		vi.mocked(App.addListener).mockImplementation((_event, handler) => {
-			stateHandler = handler as unknown as (state: { isActive: boolean }) => void;
-			return Promise.resolve({ remove: vi.fn() });
-		});
-
+	it('re-syncs on resume through the shared app lifecycle', async () => {
 		startBackgroundSync();
 		await vi.advanceTimersByTimeAsync(0);
 		expect(fetchLists).toHaveBeenCalledTimes(1);
 
-		stateHandler?.({ isActive: true });
+		resumeListener?.();
 		await vi.advanceTimersByTimeAsync(0);
 		expect(fetchLists).toHaveBeenCalledTimes(2);
-	});
-
-	it('does not re-sync when appStateChange fires with isActive false', async () => {
-		vi.mocked(Capacitor.isNativePlatform).mockReturnValue(true);
-		let stateHandler: ((state: { isActive: boolean }) => void) | undefined;
-		vi.mocked(App.addListener).mockImplementation((_event, handler) => {
-			stateHandler = handler as unknown as (state: { isActive: boolean }) => void;
-			return Promise.resolve({ remove: vi.fn() });
-		});
-
-		startBackgroundSync();
-		await vi.advanceTimersByTimeAsync(0);
-		expect(fetchLists).toHaveBeenCalledTimes(1);
-
-		stateHandler?.({ isActive: false });
-		await vi.advanceTimersByTimeAsync(0);
-		expect(fetchLists).toHaveBeenCalledTimes(1);
-	});
-
-	it('does not register an appStateChange listener on the web build', async () => {
-		startBackgroundSync();
-		await vi.advanceTimersByTimeAsync(0);
-
-		expect(App.addListener).not.toHaveBeenCalled();
 	});
 
 	it('is idempotent — a second start does not register more work', async () => {

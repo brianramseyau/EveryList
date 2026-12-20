@@ -130,6 +130,15 @@ describe('fetchStores (cache hydration)', () => {
 		expect(result).toEqual([expect.objectContaining({ id: 20, name: 'Costco' })]);
 	});
 
+	it('rethrows instead of falling back when a fresh reconciliation read fails', async () => {
+		vi.mocked(apiGet).mockResolvedValue([{ id: 20, name: 'Costco', version: 1 }]);
+		await fetchStores(1);
+		vi.mocked(apiGet).mockRejectedValueOnce(new TypeError('network down'));
+
+		await expect(fetchStores(1, { fresh: true })).rejects.toThrow('network down');
+		expect(vi.mocked(apiGet)).toHaveBeenLastCalledWith('/api/v1/lists/1/stores', { fresh: true });
+	});
+
 	it('rethrows an ApiError without falling back to cache', async () => {
 		await getDb()!.stores.put({
 			id: 20,
@@ -188,6 +197,19 @@ describe('fetchStoreCategoryOrder (cache hydration)', () => {
 		const result = await fetchStoreCategoryOrder(20);
 
 		expect(result).toEqual([expect.objectContaining({ storeId: 20, categoryId: 5 })]);
+	});
+
+	it('rethrows instead of falling back when a fresh reconciliation read fails', async () => {
+		vi.mocked(apiGet).mockResolvedValue([
+			{ id: 1, storeId: 20, categoryId: 5, sortOrder: 0, deletedAt: null, version: 1 }
+		]);
+		await fetchStoreCategoryOrder(20);
+		vi.mocked(apiGet).mockRejectedValueOnce(new TypeError('network down'));
+
+		await expect(fetchStoreCategoryOrder(20, { fresh: true })).rejects.toThrow('network down');
+		expect(vi.mocked(apiGet)).toHaveBeenLastCalledWith('/api/v1/stores/20/categories', {
+			fresh: true
+		});
 	});
 
 	it('rethrows an ApiError without falling back to cache', async () => {

@@ -74,6 +74,9 @@
 		biometricFailed = false;
 		try {
 			const ok = await verifyPasscode(pin.trim(), list.passcodeHash);
+			// A background re-lock remounts the gate; an attempt started before that must not
+			// unlock the fresh instance after its verification resolves.
+			if (disposed) return;
 			if (ok) {
 				onunlock();
 			} else {

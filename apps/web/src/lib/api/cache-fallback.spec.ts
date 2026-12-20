@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ApiError } from './client';
-import { withCacheFallback } from './cache-fallback';
+import { persistCache, withCacheFallback } from './cache-fallback';
 
 describe('withCacheFallback', () => {
 	it('returns the request result and never calls fallback on success', async () => {
@@ -31,6 +31,16 @@ describe('withCacheFallback', () => {
 		expect(result).toBe('cached');
 	});
 
+	it('rethrows a network failure without falling back when fresh is requested', async () => {
+		const networkError = new TypeError('Failed to fetch');
+		const fallback = vi.fn();
+
+		await expect(
+			withCacheFallback(() => Promise.reject(networkError), fallback, { fresh: true })
+		).rejects.toBe(networkError);
+		expect(fallback).not.toHaveBeenCalled();
+	});
+
 	it('rethrows the original error when the fallback also yields undefined', async () => {
 		const networkError = new TypeError('Failed to fetch');
 
@@ -40,5 +50,11 @@ describe('withCacheFallback', () => {
 				async () => undefined
 			)
 		).rejects.toBe(networkError);
+	});
+
+	it('swallows optional cache persistence failures so live server data still wins', async () => {
+		await expect(
+			persistCache(() => Promise.reject(new Error('quota exceeded')))
+		).resolves.toBeUndefined();
 	});
 });

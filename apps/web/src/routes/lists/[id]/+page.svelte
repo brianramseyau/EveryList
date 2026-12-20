@@ -27,6 +27,8 @@
 	import { isSelfMutation } from '$lib/offline/self-mutations';
 	import { hasPendingCreateForList } from '$lib/offline/sync-queue';
 	import { ApiError } from '$lib/api/client';
+	import { onAppBackground, onAppResume } from '$lib/app-lifecycle';
+	import { onServerReachable } from '$lib/offline/connectivity.svelte';
 	import { subscribeToList } from '$lib/realtime';
 	import { onConflict, onCreateRejected, onFlushOutcome } from '$lib/offline/flush';
 	import { refreshBadgeCount } from '$lib/pwa/badge';
@@ -68,11 +70,14 @@
 	// should never have been queueable in the first place, not just correctly rejected by the
 	// server after the fact.
 	const isViewer = $derived(list?.role === 'viewer');
-	// Not persisted anywhere — only lives for as long as this page stays mounted
-	// and foregrounded. Navigating away (e.g. back to the lists page), the tab
-	// going to the background, or closing the app all drop it, so the passcode
-	// is required again next time (see the `visibilitychange` handling below).
-	let unlocked = $state(false);
+	// A local unlock grant is bound to this list, its current passcode hash, and a foreground
+	// session epoch. Backgrounding bumps the epoch and clears the grant, so an in-flight
+	// verification from before the background transition cannot unlock a refreshed snapshot; a
+	// policy change (new/removed passcodeHash) or list change also invalidates the old grant.
+	let unlockSession = $state(0);
+	let unlockedGrantKey = $state<string | null>(null);
+	const unlockScopeKey = $derived(`${listId}:${list?.passcodeHash ?? ''}:${unlockSession}`);
+	const unlocked = $derived(unlockedGrantKey === unlockScopeKey || !list?.passcodeHash);
 	let categories = $state<CategoryDto[]>([]);
 	let items = $state<ItemDto[]>([]);
 	let stores = $state<StoreDto[]>([]);
@@ -82,6 +87,17 @@
 	// *shown* is a separate, decoupled setting (`storeFilter`) so you can walk the
 	// store's aisle layout while still seeing items tagged to other stores.
 	let selectedStoreId = $state<number | null>(null);
+	// Bumped whenever the shopper changes their store selection on this page, so an in-flight
+	// refresh cannot re-apply an older selection/filter/aisle order after the choice was made.
+	let selectionRevision = 0;
+	// Bumped by every optimistic local item mutation. A snapshot fetched before that edit must not
+	// overwrite it; executeLoad sees the revision moved and triggers one follow-up fresh read.
+	let localItemRevision = 0;
+	function noteLocalItemEdit() {
+		localItemRevision += 1;
+	}
+	let pendingScrollRestore: number | null = null;
+	let destroyed = false;
 	let loading = $state(true);
 	let error = $state<string | null>(null);
 
@@ -158,6 +174,9 @@
 	let unsubscribeConflict: (() => void) | null = null;
 	let unsubscribeFlushOutcome: (() => void) | null = null;
 	let unsubscribeCreateRejected: (() => void) | null = null;
+	let unsubscribeResume: (() => void) | null = null;
+	let unsubscribeBackground: (() => void) | null = null;
+	let unsubscribeServerReachable: (() => void) | null = null;
 	// Shown when the flush loop severs a queued offline add this list rejected (the
 	// open-item limit being the routine case) — keyed + auto-dismissed like the undo toast.
 	let rejectionToast = $state<{ id: number; message: string } | null>(null);
@@ -251,6 +270,7 @@
 		storeMenuOpen = false;
 		if (storeId === selectedStoreId) return;
 		selectedStoreId = storeId;
+		selectionRevision += 1;
 		await setSelectedStoreSettings(listId, { storeId, filter: storeFilter });
 		storeCategoryOverrides.clear();
 		if (storeId !== null) {
@@ -383,7 +403,62 @@
 		return `${checkedItems.length} of ${visibleItems.length} done`;
 	});
 
-	async function loadAll() {
+	type LoadOptions = { fresh?: boolean; silent?: boolean };
+	type NormalizedLoadOptions = { fresh: boolean; silent: boolean };
+	const LOAD_TIMEOUT_MS = 8000;
+	let loadGeneration = 0;
+	let activeLoadController: AbortController | null = null;
+	// Set when a load failed OR when the cache-first initial paint completed (so an offline/SW
+	// fallback gets reconciled when connectivity returns); cleared only by a current successful
+	// fresh read. The connectivity monitor's next successful ping retries it.
+	let needsFreshRefresh = false;
+
+	/** Latest-trigger-wins load: a new call aborts the previous request and increments the
+	 * generation, so a slow/discarded response can neither hold the queue nor overwrite newer
+	 * state. Each load also has its own deadline, so nothing can block recovery indefinitely. */
+	function loadAll(options: LoadOptions): Promise<boolean> {
+		// A resume listener copied before teardown can still run after onDestroy; do not start a
+		// new load for an unmounted page or bump the generation the teardown just invalidated.
+		if (destroyed) return Promise.resolve(false);
+		const generation = ++loadGeneration;
+		activeLoadController?.abort();
+		const controller = new AbortController();
+		activeLoadController = controller;
+		const timeoutId = setTimeout(() => controller.abort(), LOAD_TIMEOUT_MS);
+		return executeLoad(
+			{ fresh: options.fresh === true, silent: options.silent === true },
+			generation,
+			controller.signal
+		).finally(() => {
+			clearTimeout(timeoutId);
+			if (generation === loadGeneration) activeLoadController = null;
+		});
+	}
+
+	/** Fresh reconciliation read: bypasses cache fallbacks on every platform. Failure/success
+	 * bookkeeping lives in executeLoad so a superseded or failing refresh stays armed for retry. */
+	function refreshFromServer(options: { silent?: boolean } = {}): Promise<boolean> {
+		return loadAll({ fresh: true, silent: options.silent === true });
+	}
+
+	async function restorePendingScroll(): Promise<void> {
+		if (pendingScrollRestore === null) return;
+		const scrollY = pendingScrollRestore;
+		await tick();
+		if (destroyed || pendingScrollRestore !== scrollY) return;
+		// A cache paint can be shorter than the snapshot that follows, so the browser would clamp
+		// the scroll. Keep the position pending until rendered content can actually reach it.
+		const maxScroll = document.documentElement.scrollHeight - window.innerHeight;
+		if (maxScroll < scrollY) return;
+		pendingScrollRestore = null;
+		window.scrollTo(0, scrollY);
+	}
+
+	async function executeLoad(
+		options: NormalizedLoadOptions,
+		generation: number,
+		signal: AbortSignal
+	): Promise<boolean> {
 		// Fired immediately, ahead of everything else below — it only needs
 		// `listId`, not any of the data those other fetches return, so there's
 		// no reason to make it wait behind them. Warms the read-only
@@ -399,6 +474,7 @@
 		// scroll position. Realtime/conflict/flush-outcome refreshes reuse this same
 		// function while `list` is already populated, and must patch state in place
 		// instead of tearing the DOM down and rebuilding it under the user.
+		const itemEditRevisionAtStart = localItemRevision;
 		const isFirstLoad = !list;
 		if (isFirstLoad) {
 			// Paint instantly from Dexie (already includes any of this device's own
@@ -406,13 +482,26 @@
 			// trip below even starts, rather than sitting on the loading placeholder
 			// for a re-visit to a list we've already fetched once. Only actually skips
 			// the placeholder when a cached list row exists; a first-ever visit with
-			// nothing cached yet still shows it same as before.
-			const [cachedList, cachedCategories, cachedItems, cachedStores] = await Promise.all([
-				getCachedList(listId),
-				getCachedCategories(listId),
-				getCachedItems(listId),
-				getCachedStores()
-			]);
+			// nothing cached yet still shows it same as before. A rejected cache read
+			// is treated as a cache miss so the network fetch still runs.
+			let cachedList: ListDto | undefined;
+			let cachedCategories: CategoryDto[] | undefined;
+			let cachedItems: ItemDto[] | undefined;
+			let cachedStores: StoreDto[] | undefined;
+			try {
+				[cachedList, cachedCategories, cachedItems, cachedStores] = await Promise.all([
+					getCachedList(listId),
+					getCachedCategories(listId),
+					getCachedItems(listId),
+					getCachedStores()
+				]);
+			} catch {
+				cachedList = undefined;
+				cachedCategories = undefined;
+				cachedItems = undefined;
+				cachedStores = undefined;
+			}
+			if (generation !== loadGeneration) return false;
 			if (cachedList) {
 				// getCachedCategories/getCachedItems/getCachedStores can only resolve
 				// `undefined` when getDb() has no IndexedDB to hand back — the same gate
@@ -427,17 +516,30 @@
 				// revalidation below also fails, its catch sets it again.
 				error = null;
 				reconcileExpandedSubtasks();
+				void restorePendingScroll();
 			} else {
 				loading = true;
 			}
 		}
 		try {
-			[list, categories, items, stores] = await Promise.all([
-				fetchList(listId),
-				fetchCategories(listId),
-				fetchItems(listId),
-				fetchStores(listId)
+			const [nextList, nextCategories, nextItems, nextStores] = await Promise.all([
+				fetchList(listId, { fresh: options.fresh, signal }),
+				fetchCategories(listId, { fresh: options.fresh, signal }),
+				fetchItems(listId, { fresh: options.fresh, signal }),
+				fetchStores(listId, { fresh: options.fresh, signal })
 			]);
+			if (generation !== loadGeneration) return false;
+
+			// Commit the refreshed list data as soon as it arrives. Waiting for store settings or
+			// aisle order before assigning items used to let a local check-off done during that
+			// wait be overwritten by this older snapshot.
+			const itemSnapshotSuperseded = itemEditRevisionAtStart !== localItemRevision;
+			list = nextList;
+			categories = nextCategories;
+			if (!itemSnapshotSuperseded) items = nextItems;
+			stores = nextStores;
+			loading = false;
+
 			// A completed item's sub-tasks panel should end up collapsed regardless
 			// of *how* it got completed — this call is what catches the offline
 			// cases loadAll's other callers rely on it for (see its own doc
@@ -449,29 +551,67 @@
 			// instead, since there's no reload to hang this off of there.
 			reconcileExpandedSubtasks();
 
+			error = null;
+			// Initial cache-first/offline reads still owe the screen a server-confirmed snapshot;
+			// a successful fresh read is the only thing that clears the retry flag.
+			needsFreshRefresh = !options.fresh || itemSnapshotSuperseded;
+			void restorePendingScroll();
+
+			if (itemSnapshotSuperseded) {
+				// Keep the newer local edit on screen and fetch a snapshot that includes it.
+				void refreshFromServer({ silent: true });
+				return true;
+			}
+
+			// Apply the selection/filter/aisle order separately, and only if the shopper did not
+			// change their choice while this read or the aisle-order request was in flight.
+			const selectionAtStart = selectionRevision;
 			const settings = await getSelectedStoreSettings(listId);
-			selectedStoreId = settings.storeId;
+			if (generation !== loadGeneration) return false;
+
+			// A store detached from this list since the preference was saved must behave like
+			// "no store selected" — skip its aisle-order request (which would 403 and discard
+			// the snapshot) and show the list unfiltered.
+			const storeStillAttached =
+				settings.storeId !== null && nextStores.some((store) => store.id === settings.storeId);
+			const effectiveStoreId = storeStillAttached ? settings.storeId : null;
+			const overrideEntries = effectiveStoreId
+				? await fetchStoreCategoryOrder(effectiveStoreId, { fresh: options.fresh, signal })
+				: [];
+			if (generation !== loadGeneration) return false;
+			if (selectionRevision !== selectionAtStart) return true;
+
+			selectedStoreId = effectiveStoreId;
+			// A null effective store disables filtering and aisle order; keeping the saved filter
+			// preserves an "all items" choice when no store is selected.
 			storeFilter = settings.filter;
-			const overrideEntries = selectedStoreId ? await fetchStoreCategoryOrder(selectedStoreId) : [];
 			storeCategoryOverrides.clear();
 			for (const entry of overrideEntries) {
 				storeCategoryOverrides.set(entry.categoryId, entry.sortOrder);
 			}
-
-			error = null;
+			return true;
 		} catch (err) {
-			error = err instanceof ApiError ? err.message : 'Failed to load list.';
+			// A superseded/aborted load must not touch the newer load's state or retry flag.
+			if (generation !== loadGeneration) return false;
+			needsFreshRefresh = true;
+			// Background reconciliation failures keep an already-visible list without an error
+			// banner, but with nothing on screen the user still needs the failure message.
+			if (!options.silent || !list) {
+				error = err instanceof ApiError ? err.message : 'Failed to load list.';
+			}
+			return false;
 		} finally {
-			loading = false;
+			if (generation === loadGeneration) loading = false;
 		}
 	}
 
-	// Backgrounding the app/tab re-locks a passcode-protected list even though
-	// this page stays mounted — leaving/closing already re-locks it for free
-	// since `unlocked` is plain, unpersisted component state that starts false
-	// on every fresh mount.
+	// Backgrounding the app/tab re-locks a passcode-protected list even though this page stays
+	// mounted — leaving/closing already re-locks it for free since the grant is unpersisted
+	// component state. Bumping the session epoch also remounts the gate (cancelling an in-flight
+	// PIN/biometric attempt) and invalidates its callback's grant key.
 	function lockOnHide() {
-		if (document.hidden) unlocked = false;
+		unlockedGrantKey = null;
+		unlockSession += 1;
 	}
 
 	// Called from every click that navigates into item edit or list settings —
@@ -500,64 +640,84 @@
 		showChecked = getShowChecked(listId);
 		for (const id of getExpandedSubtaskIds(listId)) expandedItemIds.add(id);
 		progressDisplay = getProgressDisplayPreference();
-		document.addEventListener('visibilitychange', lockOnHide);
 		// A back-navigation into this page (see nav-direction.ts's
 		// `rememberListScroll`) has SvelteKit apply its own restored scroll
 		// position before this component's own data even starts loading — the
 		// page is still just the "Loading…" placeholder at that instant, too
 		// short to hold it, so the browser clamps to the top and nothing
-		// redoes it once the real content is back. Reapplying it ourselves
-		// once `loadAll` resolves (and Svelte has actually painted the
-		// result) is what makes that restore stick.
-		const rememberedScroll = consumeListScroll(listId);
-		void loadAll().then(async () => {
-			if (rememberedScroll === null) return;
-			await tick();
-			window.scrollTo(0, rememberedScroll);
+		// redoes it once the real content is back. Keep the position pending
+		// until the first usable snapshot paints; a superseded/failed initial
+		// load must not consume it or scroll against the loader.
+		pendingScrollRestore = consumeListScroll(listId);
+		void loadAll({ fresh: false });
+		unsubscribeRealtime = subscribeToList(
+			listId,
+			(event) => {
+				// Our own edit's broadcast (sent right after the flush clears `_dirty`)
+				// is suppressed — the optimistic update already reflects it, so
+				// reloading would just churn the DOM mid-gesture (see PLAN_14_PHASE_SYNC_STATUS_OBSERVABILITY.md).
+				if (isSelfMutation(event.entityType, event.entityId)) return;
+				void (async () => {
+					// A `create` broadcast can't be matched against `isSelfMutation` above — the
+					// creating client only learns the row's real id from its own request's response,
+					// by which point the broadcast (a separate SSE connection, no ordering guarantee
+					// against that response) may already have arrived. If this list has one of our own
+					// item creates that's *recently* queued (see `hasPendingCreateForList`'s time cap —
+					// deliberately not "any pending create, however old," so a long-offline queued
+					// create doesn't suppress a genuinely concurrent create from another device on this
+					// list for the whole time it stays queued), a reload here would race that create's
+					// own resolution: `fetchItems()` would merge the server's now-real row in alongside
+					// the not-yet-deleted optimistic temp row, rendering the same item twice under two
+					// different ids until the next reload. Skip it — the in-flight create already
+					// patches `items` directly once it resolves. See AGENTS.md's sortable-prototype E2E
+					// flake writeup for the failure this reproduces.
+					// Same race for sub-task creates (`createSubItem` queues `listId` on its payload so
+					// this lookup can match it).
+					if (
+						event.op === 'create' &&
+						(event.entityType === 'item' || event.entityType === 'sub_item') &&
+						(await hasPendingCreateForList(event.entityType, listId))
+					) {
+						return;
+					}
+					// An unacked local edit on this exact row means the eventual flush response is
+					// authoritative, not this racing broadcast — suppress it (see PLAN_05_PHASE_OFFLINE_PWA.md §4).
+					const dirty = await isRowDirty(event.entityType, event.entityId);
+					// Silent auto-refresh: the removed "This list was updated" toast was the only
+					// previous effect, so re-run the load to keep the list fresh (PLAN_14_PHASE_SYNC_STATUS_OBSERVABILITY.md).
+					if (!dirty) void refreshFromServer();
+				})();
+			},
+			// The foreground wait timed out and the replacement subscription only became ready
+			// later — a change broadcast in that gap reached neither the socket listener nor the
+			// earlier snapshot, so reconcile once more now that live delivery is restored.
+			() => {
+				if (getToken()) void refreshFromServer({ silent: true });
+			}
+		);
+		// The shared foreground signal is registered AFTER the realtime subscription above, so
+		// lifecycle dispatch awaits its resubscribe before this fresh fetch starts. That closes
+		// the gap where an update lands between reconnecting and fetching the snapshot.
+		unsubscribeResume = onAppResume(async () => {
+			if (!getToken()) return;
+			await refreshFromServer({ silent: true });
 		});
-		unsubscribeRealtime = subscribeToList(listId, (event) => {
-			// Our own edit's broadcast (sent right after the flush clears `_dirty`)
-			// is suppressed — the optimistic update already reflects it, so
-			// reloading would just churn the DOM mid-gesture (see PLAN_14_PHASE_SYNC_STATUS_OBSERVABILITY.md).
-			if (isSelfMutation(event.entityType, event.entityId)) return;
-			void (async () => {
-				// A `create` broadcast can't be matched against `isSelfMutation` above — the
-				// creating client only learns the row's real id from its own request's response,
-				// by which point the broadcast (a separate SSE connection, no ordering guarantee
-				// against that response) may already have arrived. If this list has one of our own
-				// item creates that's *recently* queued (see `hasPendingCreateForList`'s time cap —
-				// deliberately not "any pending create, however old," so a long-offline queued
-				// create doesn't suppress a genuinely concurrent create from another device on this
-				// list for the whole time it stays queued), a reload here would race that create's
-				// own resolution: `fetchItems()` would merge the server's now-real row in alongside
-				// the not-yet-deleted optimistic temp row, rendering the same item twice under two
-				// different ids until the next reload. Skip it — the in-flight create already
-				// patches `items` directly once it resolves. See AGENTS.md's sortable-prototype E2E
-				// flake writeup for the failure this reproduces.
-				// Same race for sub-task creates (`createSubItem` queues `listId` on its payload so
-				// this lookup can match it).
-				if (
-					event.op === 'create' &&
-					(event.entityType === 'item' || event.entityType === 'sub_item') &&
-					(await hasPendingCreateForList(event.entityType, listId))
-				) {
-					return;
-				}
-				// An unacked local edit on this exact row means the eventual flush response is
-				// authoritative, not this racing broadcast — suppress it (see PLAN_05_PHASE_OFFLINE_PWA.md §4).
-				const dirty = await isRowDirty(event.entityType, event.entityId);
-				// Silent auto-refresh: the removed "This list was updated" toast was the only
-				// previous effect, so re-run the load to keep the list fresh (PLAN_14_PHASE_SYNC_STATUS_OBSERVABILITY.md).
-				if (!dirty) void loadAll();
-			})();
+		// Connectivity monitor retries a deferred reconciliation once the server answers again.
+		unsubscribeServerReachable = onServerReachable(() => {
+			if (!needsFreshRefresh) return;
+			// A failed retry leaves the flag set (executeLoad sets it on failure and clears it
+			// only on a successful fresh read), so the next successful ping tries again.
+			void refreshFromServer({ silent: true });
 		});
+		// Shared across PWA and native: backgrounding re-locks even while the page stays mounted.
+		unsubscribeBackground = onAppBackground(lockOnHide);
 		// The offline flush loop's own conflict reconciliation (offline/flush.ts) can leave this
 		// page's in-memory `items`/etc. stale relative to the server's merged copy — there's no live
 		// broadcast to catch it, since it happened while this client was offline. Same silent
 		// refresh flow as a realtime event, not suppressed by `_dirty` since the flush already
 		// cleared it.
 		unsubscribeConflict = onConflict(() => {
-			void loadAll();
+			void refreshFromServer();
 		});
 		// A successful flush of this client's own queued offline edits has no realtime broadcast
 		// to catch it — the SSE connection is usually still reconnecting when the `online`-driven
@@ -565,7 +725,7 @@
 		// server's authoritative copy (real ids for offline-created rows, bumped versions) instead
 		// of leaving the optimistic temp-id/stale rows on screen until a manual refresh.
 		unsubscribeFlushOutcome = onFlushOutcome(({ ok }) => {
-			if (ok) void loadAll();
+			if (ok) void refreshFromServer();
 		});
 		// A queued offline create the server terminally rejected at flush time (e.g. the
 		// open-item limit — the local count was stale against another device's edits) has
@@ -588,8 +748,17 @@
 	});
 
 	onDestroy(() => {
-		document.removeEventListener('visibilitychange', lockOnHide);
+		// Invalidate and abort any in-flight load so leaving the page releases the resume
+		// listener and a late response cannot patch an unmounted component's state.
+		destroyed = true;
+		pendingScrollRestore = null;
+		loadGeneration += 1;
+		activeLoadController?.abort();
+		activeLoadController = null;
 		unsubscribeRealtime?.();
+		unsubscribeResume?.();
+		unsubscribeBackground?.();
+		unsubscribeServerReachable?.();
 		unsubscribeConflict?.();
 		unsubscribeFlushOutcome?.();
 		unsubscribeCreateRejected?.();
@@ -638,6 +807,7 @@
 			// one (a checked match it unchecked) — replace that row in place rather
 			// than appending a duplicate.
 			const existingIndex = items.findIndex((current) => current.id === item.id);
+			noteLocalItemEdit();
 			items =
 				existingIndex === -1
 					? [...items, item].sort((a, b) => a.sortOrder - b.sortOrder)
@@ -729,6 +899,7 @@
 				return;
 			}
 		}
+		noteLocalItemEdit();
 		items = items.map((current) =>
 			current.id === item.id ? { ...current, checked: nextChecked } : current
 		);
@@ -763,7 +934,7 @@
 			} else {
 				error = err instanceof ApiError ? err.message : 'Failed to update item.';
 			}
-			void loadAll();
+			void refreshFromServer();
 		}
 	}
 
@@ -778,8 +949,18 @@
 	 * commonly) — same as `loadAll`, the offline flush-outcome/realtime paths
 	 * are what actually reconcile this device once it's back online. */
 	async function refreshItemsAfterSubtaskChange() {
+		const generationAtStart = loadGeneration;
+		const itemRevisionAtStart = localItemRevision;
 		try {
-			items = await fetchItems(listId);
+			const nextItems = await fetchItems(listId);
+			if (destroyed || generationAtStart !== loadGeneration) return;
+			if (itemRevisionAtStart !== localItemRevision) {
+				// A newer local edit landed while this read was in flight; keep it and fetch a fresh
+				// snapshot so the server's parent auto-complete is still applied.
+				void refreshFromServer({ silent: true });
+				return;
+			}
+			items = nextItems;
 			reconcileExpandedSubtasks();
 		} catch {
 			// Best-effort — offline or a transient failure, no worse off than
@@ -790,6 +971,7 @@
 	async function toggleSubtaskChecked(item: ItemDto, subtask: SubItemDto) {
 		if (isViewer) return;
 		const nextChecked = !subtask.checked;
+		noteLocalItemEdit();
 		items = items.map((current) =>
 			current.id === item.id
 				? {
@@ -823,7 +1005,7 @@
 			}
 		} catch (err) {
 			error = err instanceof ApiError ? err.message : 'Failed to update sub-task.';
-			void loadAll();
+			void refreshFromServer();
 		}
 	}
 
@@ -847,6 +1029,7 @@
 			// failing, so it would "succeed" with the pre-add list and the new
 			// sub-task just wouldn't appear until something else reloads later.
 			const created = await createSubItem(listId, item.id, name);
+			noteLocalItemEdit();
 			items = items.map((current) =>
 				current.id === item.id
 					? { ...current, subItems: [...(current.subItems ?? []), created] }
@@ -862,6 +1045,7 @@
 		// UI — kept as defense-in-depth.
 		/* v8 ignore next */
 		if (isViewer) return;
+		noteLocalItemEdit();
 		items = items.map((current) =>
 			current.id === item.id
 				? { ...current, subItems: current.subItems?.filter((row) => row.id !== subtask.id) }
@@ -871,7 +1055,7 @@
 			await deleteSubItem(listId, item.id, subtask.id);
 		} catch (err) {
 			error = err instanceof ApiError ? err.message : 'Failed to delete sub-task.';
-			void loadAll();
+			void refreshFromServer();
 		}
 	}
 
@@ -990,6 +1174,7 @@
 		};
 
 		withoutDragged.splice(insertAt, 0, updatedItem);
+		noteLocalItemEdit();
 		items = withoutDragged;
 
 		try {
@@ -999,7 +1184,7 @@
 			});
 		} catch (err) {
 			error = err instanceof ApiError ? err.message : 'Failed to reorder item.';
-			void loadAll();
+			void refreshFromServer();
 		}
 	}
 
@@ -1009,12 +1194,13 @@
 		// as defense-in-depth.
 		/* v8 ignore next */
 		if (isViewer) return;
+		noteLocalItemEdit();
 		items = items.filter((current) => current.id !== item.id);
 		try {
 			await deleteItem(listId, item.id);
 		} catch (err) {
 			error = err instanceof ApiError ? err.message : 'Failed to delete item.';
-			void loadAll();
+			void refreshFromServer();
 		}
 	}
 
@@ -1062,13 +1248,14 @@
 		// Undo is clicked — concatenating unconditionally would then duplicate it.
 		if (!items.some((current) => current.id === item.id)) {
 			markUndoAnimating(item.id, 'slide');
+			noteLocalItemEdit();
 			items = [...items, item].sort((a, b) => a.sortOrder - b.sortOrder);
 		}
 		try {
 			await undoDeleteItem(listId, item.id);
 		} catch (err) {
 			error = err instanceof ApiError ? err.message : 'Failed to undo delete.';
-			void loadAll();
+			void refreshFromServer();
 		}
 	}
 
@@ -1084,6 +1271,7 @@
 		// strike instead) depends on `showChecked` *now*, not on whatever it was when it was
 		// checked off.
 		if (!revertTo) markUndoAnimating(item.id, showChecked ? 'unstrike' : 'slide');
+		noteLocalItemEdit();
 		items = items.map((current) =>
 			current.id === item.id ? { ...current, checked: revertTo } : current
 		);
@@ -1092,17 +1280,18 @@
 			void refreshBadgeCount();
 		} catch (err) {
 			error = err instanceof ApiError ? err.message : 'Failed to undo update.';
-			void loadAll();
+			void refreshFromServer();
 		}
 	}
 
 	async function undoAddItem(item: ItemDto) {
+		noteLocalItemEdit();
 		items = items.filter((current) => current.id !== item.id);
 		try {
 			await deleteItem(listId, item.id);
 		} catch (err) {
 			error = err instanceof ApiError ? err.message : 'Failed to undo add.';
-			void loadAll();
+			void refreshFromServer();
 		}
 	}
 
@@ -1125,12 +1314,13 @@
 		if (isViewer) return;
 		confirmAction = null;
 		const toUncheck = items.filter((item) => item.checked);
+		noteLocalItemEdit();
 		items = items.map((item) => (item.checked ? { ...item, checked: false } : item));
 		try {
 			await Promise.all(toUncheck.map((item) => updateItem(listId, item.id, { checked: false })));
 		} catch (err) {
 			error = err instanceof ApiError ? err.message : 'Failed to update item.';
-			void loadAll();
+			void refreshFromServer();
 		}
 	}
 
@@ -1440,7 +1630,7 @@
 				</a>
 			{/snippet}
 
-			{#if list && !(list.passcodeHash && !unlocked) && !isViewer}
+			{#if list && unlocked && !isViewer}
 				<form class="flex items-center gap-2 print:hidden" onsubmit={handleAddItem}>
 					<div
 						class="flex shrink-0 items-center gap-2 overflow-hidden transition-all duration-200 {itemInputFocused
@@ -1504,7 +1694,10 @@
 			<Loader />
 		{:else if list}
 			{#if list.passcodeHash && !unlocked}
-				<PasscodeGate {list} onunlock={() => (unlocked = true)} />
+				{#key unlockScopeKey}
+					{@const unlockScope = unlockScopeKey}
+					<PasscodeGate {list} onunlock={() => (unlockedGrantKey = unlockScope)} />
+				{/key}
 			{:else}
 				{#if confirmMessage}
 					<!-- Centered over a darkened overlay rather than inline in the list flow —

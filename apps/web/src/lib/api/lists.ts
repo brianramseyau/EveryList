@@ -1,7 +1,7 @@
 import type { ListDto } from '@everylist/shared';
 import { apiDelete, apiGet, apiPatch, apiPost } from './client';
 import { getDb } from '$lib/offline/db';
-import { withCacheFallback } from './cache-fallback';
+import { persistCache, readJson, withCacheFallback, type ReadOptions } from './cache-fallback';
 
 /** Every cached list, in the same order `fetchLists` returns — see `getCachedItems` in items.ts
  * for why an instant, network-free read is safe to paint from directly. */
@@ -14,22 +14,53 @@ export async function getCachedLists(): Promise<ListDto[] | undefined> {
 
 export function fetchLists(): Promise<ListDto[]> {
 	return withCacheFallback(async () => {
-		const lists = await apiGet<ListDto[]>('/api/v1/lists');
+		/* v8 ignore start */
 		const db = getDb();
+		// Snapshot each cached row's id + version before starting the server request. Rows cached
+		// or refreshed concurrently (e.g. a newly shared list fetched by fetchList) must not be
+		// pruned by an older list response that predates them. A failed snapshot read is treated
+		// as "skip pruning this request" so storage trouble never blocks the server fetch.
+		let cachedAtStart: Map<number, number> | null = null;
+		if (db) {
+			try {
+				cachedAtStart = new Map((await db.lists.toArray()).map((row) => [row.id, row.version]));
+			} catch {
+				cachedAtStart = null;
+			}
+		}
+		/* v8 ignore stop */
+		const lists = await apiGet<ListDto[]>('/api/v1/lists');
 		// Provably covered in isolation (run lists.spec.ts + lists-offline.spec.ts alone and
 		// this file reports 100%) — another spec file's `vi.mock('$lib/api/lists', …)`
 		// corrupts this branch's V8 attribution once merged into the full suite, the same
 		// coverage-collection artifact documented on $lib/api/items.ts et al.
 		/* v8 ignore start */
 		if (db) {
-			await db.lists.bulkPut(lists.map((list, index) => ({ ...list, _localSortOrder: index })));
-			// Prune rows for lists no longer returned by the server (deleted, or no longer
-			// shared with this user) — otherwise a stale cached row lingers in Dexie forever
-			// and flashes back in on every subsequent cache-first paint of this page, even
-			// though the in-memory result here is already correct.
-			const ids = new Set(lists.map((list) => list.id));
-			const staleIds = (await db.lists.toArray()).map((row) => row.id).filter((id) => !ids.has(id));
-			if (staleIds.length > 0) await db.lists.bulkDelete(staleIds);
+			await db.transaction('rw', db.lists, async () => {
+				const existing = await db.lists.bulkGet(lists.map((list) => list.id));
+				const toPut = lists.map((list, index) => {
+					const cached = existing[index];
+					// Keep a newer cached row's contents (e.g. its passcode policy), but always
+					// adopt this response's position so returned rows don't collide in ordering.
+					return cached && list.version < cached.version
+						? { ...cached, _localSortOrder: index }
+						: { ...list, _localSortOrder: index };
+				});
+				if (toPut.length > 0) await db.lists.bulkPut(toPut);
+				// Prune only rows that were already cached when this request started, are no
+				// longer returned by the server, and haven't been refreshed to a newer version in
+				// the meantime.
+				if (cachedAtStart) {
+					const ids = new Set(lists.map((list) => list.id));
+					const candidates = [...cachedAtStart.keys()].filter((id) => !ids.has(id));
+					const current = await db.lists.bulkGet(candidates);
+					const staleIds = candidates.filter((id, index) => {
+						const row = current[index];
+						return row !== undefined && row.version === cachedAtStart.get(id);
+					});
+					if (staleIds.length > 0) await db.lists.bulkDelete(staleIds);
+				}
+			});
 		}
 		/* v8 ignore stop */
 		return lists;
@@ -41,20 +72,32 @@ export async function getCachedList(id: number): Promise<ListDto | undefined> {
 	return getDb()?.lists.get(id);
 }
 
-export function fetchList(id: number): Promise<ListDto> {
+export function fetchList(id: number, options: ReadOptions = {}): Promise<ListDto> {
 	return withCacheFallback(
 		async () => {
-			const list = await apiGet<ListDto>(`/api/v1/lists/${id}`);
-			const db = getDb();
-			if (db) {
-				// Preserve this row's cached fetchLists-derived position — a single-row re-put
-				// must not silently jump it to the front of an offline fallback ordering.
-				const existing = await db.lists.get(id);
-				await db.lists.put({ ...list, _localSortOrder: existing?._localSortOrder });
-			}
-			return list;
+			const list = await readJson<ListDto>(`/api/v1/lists/${id}`, options);
+			let result: ListDto = list;
+			await persistCache(async () => {
+				const db = getDb();
+				if (!db) return;
+				await db.transaction('rw', db.lists, async () => {
+					const existing = await db.lists.get(id);
+					// A newer cached row (e.g. from a fresh page read) carries the newer passcode
+					// policy; an older background-warmer response must not replace it — or be shown
+					// to the page in place of it.
+					if (existing && list.version < existing.version) {
+						result = existing;
+						return;
+					}
+					// Preserve this row's cached fetchLists-derived position — a single-row re-put
+					// must not silently jump it to the front of an offline fallback ordering.
+					await db.lists.put({ ...list, _localSortOrder: existing?._localSortOrder });
+				});
+			});
+			return result;
 		},
-		() => getCachedList(id)
+		() => getCachedList(id),
+		options
 	);
 }
 

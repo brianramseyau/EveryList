@@ -1,6 +1,5 @@
-import { App } from '@capacitor/app';
-import { Capacitor } from '@capacitor/core';
 import type { ListDto } from '@everylist/shared';
+import { onAppResume } from '$lib/app-lifecycle';
 import { fetchCategories } from '$lib/api/categories';
 import { fetchCategoryLearnings } from '$lib/api/category-learnings';
 import { fetchFavorites } from '$lib/api/favorites';
@@ -14,7 +13,7 @@ import { connectivity } from './connectivity.svelte';
 const SYNC_INTERVAL_MS = 5 * 60_000;
 
 let syncInterval: ReturnType<typeof setInterval> | null = null;
-let appStateListener: ReturnType<typeof App.addListener> | null = null;
+let offResume: (() => void) | null = null;
 let started = false;
 
 /**
@@ -61,23 +60,21 @@ async function syncAllLists(): Promise<void> {
 
 /**
  * Starts the periodic background sync: an immediate warm, then every `SYNC_INTERVAL_MS` while the
- * app is open, plus once on every native resume-from-background (no equivalent trigger exists on
- * the web build — `appStateChange` is a Capacitor-only event). There's no true OS-level background
- * task here (unlike AnyList's native app, this hybrid app's Dexie/IndexedDB cache lives inside the
- * WebView's own storage, which a native background task can't reach while the app is fully
- * closed) — this only runs while the app is actually open. Call once, e.g. from the root layout;
- * safe to call from a server-rendering context (no-ops without `window`).
+ * app is open, plus once on every resume-from-background through the shared app lifecycle (the
+ * same trigger on PWA and native). There's no true OS-level background task here (unlike
+ * AnyList's native app, this hybrid app's Dexie/IndexedDB cache lives inside the WebView's own
+ * storage, which a native background task can't reach while the app is fully closed) — this only
+ * runs while the app is actually open. Call once, e.g. from the root layout; safe to call from a
+ * server-rendering context (no-ops without `window`).
  */
 export function startBackgroundSync(): void {
 	if (started || typeof window === 'undefined') return;
 	started = true;
 
 	syncInterval = setInterval(() => void syncAllLists(), SYNC_INTERVAL_MS);
-	appStateListener = Capacitor.isNativePlatform()
-		? App.addListener('appStateChange', ({ isActive }) => {
-				if (isActive) void syncAllLists();
-			})
-		: null;
+	offResume = onAppResume(() => {
+		void syncAllLists();
+	});
 
 	void syncAllLists();
 }
@@ -86,7 +83,7 @@ export function startBackgroundSync(): void {
 export function resetBackgroundSyncForTesting(): void {
 	if (syncInterval) clearInterval(syncInterval);
 	syncInterval = null;
-	void appStateListener?.then((handle) => handle.remove());
-	appStateListener = null;
+	offResume?.();
+	offResume = null;
 	started = false;
 }

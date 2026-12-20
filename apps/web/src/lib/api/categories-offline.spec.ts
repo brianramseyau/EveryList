@@ -189,6 +189,17 @@ describe('fetchCategories (cache hydration)', () => {
 		expect(result.map((category) => category.id)).toEqual([8, 9]);
 	});
 
+	it('rethrows instead of falling back when a fresh reconciliation read fails', async () => {
+		vi.mocked(apiGet).mockResolvedValue([{ id: 9, name: 'Produce', version: 2 }]);
+		await fetchCategories(1);
+		vi.mocked(apiGet).mockRejectedValueOnce(new TypeError('network down'));
+
+		await expect(fetchCategories(1, { fresh: true })).rejects.toThrow('network down');
+		expect(vi.mocked(apiGet)).toHaveBeenLastCalledWith('/api/v1/lists/1/categories', {
+			fresh: true
+		});
+	});
+
 	it('rethrows an ApiError without falling back to cache', async () => {
 		const db = getDb()!;
 		await db.categories.put({
