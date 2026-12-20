@@ -227,7 +227,12 @@ export function subscribeToList(
 		// after a successful create() settles — unless a successor mount has adopted this
 		// channel's cached subscription and now owns its lifecycle.
 		void opened.finally(() => {
-			if (disposed && isOwner()) void deleteSubscription(channel, target);
+			// Cleanup is owned by a disposed mount unless a live successor has attached and now owns
+			// the channel. Disposal releases the disposed mount's own ownership entry, so an absent
+			// owner still allows this late cleanup to run.
+			if (disposed && !channelOwners.has(channel)) {
+				void deleteSubscription(channel, target);
+			}
 		});
 		return opened;
 	}
@@ -317,6 +322,7 @@ export function subscribeToList(
 		offMessage = null;
 		cancelActiveOpen();
 		if (subscription && isOwner()) void deleteSubscription(channel, subscription);
+		if (channelOwners.get(channel) === owner) channelOwners.delete(channel);
 		subscription = null;
 	};
 }

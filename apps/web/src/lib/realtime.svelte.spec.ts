@@ -1108,4 +1108,74 @@ describe('realtime', () => {
 		expect(deleteCalls).toBe(3);
 		expect(cleanupDeletes).toBe(1);
 	});
+
+	it('releases channel ownership on disposal so an earlier mount can still clean up', async () => {
+		let xCreated = false;
+		let xDeleteCalls = 0;
+		let cleanupDeletes = 0;
+		let resolveXCreate!: () => void;
+		const x = {
+			get isCreated() {
+				return xCreated;
+			},
+			get isDeleted() {
+				return false;
+			},
+			onMessage: vi.fn(() => () => {}),
+			create: vi.fn(
+				() =>
+					new Promise<void>((resolve) => {
+						resolveXCreate = () => {
+							xCreated = true;
+							ackSubscription('list/1');
+							resolve();
+						};
+					})
+			),
+			forceCreate: vi.fn(async () => {}),
+			delete: vi.fn(async () => {
+				xDeleteCalls += 1;
+				if (!xCreated) return;
+				cleanupDeletes += 1;
+			})
+		};
+		let yCreated = false;
+		let yDeleted = false;
+		const y = {
+			get isCreated() {
+				return yCreated;
+			},
+			get isDeleted() {
+				return yDeleted;
+			},
+			onMessage: vi.fn(() => () => {}),
+			create: vi.fn(async () => {
+				yCreated = true;
+				ackSubscription('list/1');
+			}),
+			forceCreate: vi.fn(async () => {}),
+			delete: vi.fn(async () => {
+				yDeleted = true;
+			})
+		};
+		subscription.mockReturnValueOnce(x).mockReturnValueOnce(y);
+
+		const firstUnsubscribe = subscribeToList(1, vi.fn());
+		firstUnsubscribe();
+		await new Promise((resolve) => setTimeout(resolve, 0));
+
+		// A successor attaches, then leaves while the first mount's create is still pending.
+		const secondUnsubscribe = subscribeToList(1, vi.fn());
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(y.create).toHaveBeenCalledTimes(1);
+		secondUnsubscribe();
+		expect(yDeleted).toBe(true);
+		await new Promise((resolve) => setTimeout(resolve, 0));
+
+		resolveXCreate();
+		await new Promise((resolve) => setTimeout(resolve, 0));
+
+		expect(xDeleteCalls).toBe(2);
+		expect(cleanupDeletes).toBe(1);
+	});
 });

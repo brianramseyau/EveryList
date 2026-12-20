@@ -105,9 +105,10 @@ small adapter; the response to resume is identical on PWA and native.
   only one delete runs per channel, a remount waits for a pending removal before creating its
   subscription, and each resume still waits at most 2s. Channel ownership is claimed per mount
   only when it actually attaches a subscription (a remount still waiting behind an old removal
-  keeps no ownership), so a disposed mount's late cleanup cannot delete a subscription a successor
-  now owns, whether it adopted Transmit's cached object or received a fresh one after a slow
-  create re-created the old object — and still cleans up when only the waiting remount left. Replacement opens only after removal settles; if delete
+  keeps no ownership), so a disposed mount's late cleanup cannot delete a subscription a live
+  successor now owns, whether it adopted Transmit's cached object or received a fresh one after a
+  slow create re-created the old object. Disposal releases the disposed mount's own ownership entry
+  so its late cleanup still runs when only a waiting remount or a disposed successor was involved. Replacement opens only after removal settles; if delete
   resolved without removing the cached subscription (lost response / non-OK), the cached object is
   re-subscribed with `forceCreate()`. Success is confirmed only by a fresh Transmit
   `onSubscription` acknowledgement for that channel — a reused subscription's old `isCreated` flag
