@@ -226,6 +226,15 @@ describe('syncElectronDeadlineNotifications', () => {
 		syncElectronDeadlineNotifications([list], new Map(), later);
 		vi.advanceTimersByTime(10 * 60 * 1000);
 		expect(NotificationSpy).not.toHaveBeenCalled();
+
+		const laterStill = new Date(2026, 8, 5, 12, 20);
+		vi.setSystemTime(laterStill);
+		const offList = makeList({ useDeadline: false });
+		const laterItem2 = makeItem({ deadline: '2026-09-05T12:25' });
+		syncElectronDeadlineNotifications([list], new Map([[1, [laterItem2]]]), laterStill);
+		syncElectronDeadlineNotifications([offList], new Map([[1, [laterItem2]]]), laterStill);
+		vi.advanceTimersByTime(10 * 60 * 1000);
+		expect(NotificationSpy).not.toHaveBeenCalled();
 	});
 
 	it('re-arms in ~24.8-day chunks for a deadline further out than setTimeout can express', () => {
