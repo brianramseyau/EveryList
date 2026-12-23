@@ -74,7 +74,7 @@ async function loadDeadlineItems(): Promise<{
  * local notifications to match — a no-op on the web platform, which relies on
  * server-driven Web Push instead. Safe to call repeatedly (app resume, after
  * a sync, after toggling a list's useDeadline). */
-export async function resyncDeadlineNotifications(now: Date = new Date()): Promise<void> {
+export async function resyncDeadlineNotifications(now?: Date): Promise<void> {
 	const platform = notificationPlatform();
 	if (platform !== 'native' && platform !== 'electron') return;
 
@@ -83,10 +83,15 @@ export async function resyncDeadlineNotifications(now: Date = new Date()): Promi
 	// A server switch during the fetch must not write A's items into B's ledger.
 	if (serverIdentity() !== server) return;
 
+	// Read the clock *after* the fetch: a slow load that starts just before a
+	// date-only deadline's 9am trigger and ends just after it must not treat the
+	// reminder as still-future and schedule a past-instant notification. Callers
+	// can still inject an explicit `now` (tests).
+	const effectiveNow = now ?? new Date();
 	if (platform === 'native') {
-		await syncNativeDeadlineNotifications(lists, itemsByListId, now);
+		await syncNativeDeadlineNotifications(lists, itemsByListId, effectiveNow);
 	} else {
-		syncElectronDeadlineNotifications(lists, itemsByListId, now);
+		syncElectronDeadlineNotifications(lists, itemsByListId, effectiveNow);
 	}
 }
 
@@ -111,7 +116,7 @@ export async function catchUpDeadlineNotifications(
 	options: CatchUpDeadlineOptions = {}
 ): Promise<number> {
 	const platform = notificationPlatform();
-	const { manual = false, now = new Date() } = options;
+	const { manual = false, now } = options;
 	// Bind this pass to the server it started against. Settings can change the
 	// server with client-side navigation, so a fetch or schedule that resumes
 	// after a switch must not record A's items under B's ledger namespace.
@@ -129,7 +134,7 @@ export async function catchUpDeadlineNotifications(
 		const count = await notifyOverdueNativeDeadlineNotifications(
 			lists,
 			itemsByListId,
-			now,
+			now ?? new Date(),
 			manual ? { force: true } : { maxAgeDays: DEADLINE_CATCH_UP_MAX_AGE_DAYS }
 		);
 		// The same changes can land while `registerActionTypes`/`schedule` are in
@@ -158,7 +163,7 @@ export async function catchUpDeadlineNotifications(
 		return notifyOverdueElectronDeadlineNotifications(
 			lists,
 			itemsByListId,
-			now,
+			now ?? new Date(),
 			manual ? { force: true } : { maxAgeDays: DEADLINE_CATCH_UP_MAX_AGE_DAYS }
 		);
 	}

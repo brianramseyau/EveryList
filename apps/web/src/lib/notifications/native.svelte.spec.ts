@@ -288,6 +288,26 @@ describe('syncNativeDeadlineNotifications', () => {
 		expect(getHandledDeadlines()).toEqual({});
 	});
 
+	it('keeps a due-but-not-yet-delivered date-only 9am reminder valid after its trigger time', async () => {
+		vi.mocked(LocalNotifications.getAll).mockResolvedValue({
+			notifications: [
+				{
+					id: 1,
+					title: '',
+					body: '',
+					extra: { source: 'deadline', itemId: 1, deadline: '2026-09-05' }
+				} as never
+			]
+		});
+		markHandled(1, '2026-09-05');
+		const item = makeItem({ id: 1, deadline: '2026-09-05' });
+
+		await syncNativeDeadlineNotifications([makeList()], new Map([[1, [item]]]), now);
+
+		expect(LocalNotifications.cancel).not.toHaveBeenCalled();
+		expect(getHandledDeadlines()).toEqual({ 1: '2026-09-05' });
+	});
+
 	it('unmarks a stale scheduled notification it cancels, so it can be caught up later', async () => {
 		vi.mocked(LocalNotifications.getAll).mockResolvedValue({
 			notifications: [

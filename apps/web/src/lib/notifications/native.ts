@@ -134,11 +134,13 @@ export async function syncNativeDeadlineNotifications(
 	const toCancel = pending.notifications.filter((notification) => {
 		if (!isOwnNotification(notification)) return false;
 		if (dueIds.has(notification.id)) return false;
-		if (!isCatchUpNotification(notification)) return true;
-		// Keep a still-valid catch-up reminder; cancel it if the item was checked,
+		// Keep any still-valid reminder — not only a just-scheduled catch-up one,
+		// but also a due-but-not-yet-delivered alarm whose trigger time has just
+		// passed (a date-only deadline's 9am trigger included): resync must not
+		// cancel it before the OS delivers it. Cancel only if the item was checked,
 		// deleted, or its deadline changed/cleared since it was scheduled.
 		const extra = notification.extra as { itemId?: number; deadline?: string };
-		const item = itemsById.get(extra.itemId!);
+		const item = extra.itemId === undefined ? undefined : itemsById.get(extra.itemId);
 		return !item || item.checked || item.deadline !== extra.deadline;
 	});
 	if (toCancel.length > 0) {

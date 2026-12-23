@@ -155,6 +155,31 @@ describe('resyncDeadlineNotifications', () => {
 		expect(native.syncNativeDeadlineNotifications).not.toHaveBeenCalled();
 	});
 
+	it('evaluates the clock after loading items so a slow fetch crossing 9am uses the later time', async () => {
+		vi.mocked(Capacitor.isNativePlatform).mockReturnValue(true);
+		vi.useFakeTimers();
+		try {
+			const beforeNine = new Date(2026, 8, 5, 8, 59, 50);
+			const afterNine = new Date(2026, 8, 5, 9, 0, 10);
+			vi.setSystemTime(beforeNine);
+			vi.mocked(fetchLists).mockImplementation(async () => {
+				vi.setSystemTime(afterNine);
+				return [{ id: 1, useDeadline: true }] as never;
+			});
+			vi.mocked(fetchItems).mockResolvedValue([]);
+
+			await resyncDeadlineNotifications();
+
+			expect(native.syncNativeDeadlineNotifications).toHaveBeenCalledWith(
+				[{ id: 1, useDeadline: true }],
+				new Map([[1, []]]),
+				afterNine
+			);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it('syncs electron instead of native when on desktop', async () => {
 		vi.mocked(isDesktop).mockReturnValue(true);
 		vi.mocked(fetchLists).mockResolvedValue([{ id: 1, useDeadline: true }] as never);
@@ -352,6 +377,33 @@ describe('catchUpDeadlineNotifications', () => {
 			now,
 			{ force: true }
 		);
+	});
+
+	it('native automatic evaluates the clock after loading items so a slow fetch crossing 9am catches up', async () => {
+		vi.mocked(Capacitor.isNativePlatform).mockReturnValue(true);
+		vi.mocked(native.notifyOverdueNativeDeadlineNotifications).mockResolvedValue(1);
+		vi.useFakeTimers();
+		try {
+			const beforeNine = new Date(2026, 8, 5, 8, 59, 50);
+			const afterNine = new Date(2026, 8, 5, 9, 0, 10);
+			vi.setSystemTime(beforeNine);
+			vi.mocked(fetchLists).mockImplementation(async () => {
+				vi.setSystemTime(afterNine);
+				return [{ id: 1, useDeadline: true }] as never;
+			});
+			vi.mocked(fetchItems).mockResolvedValue([]);
+
+			await catchUpDeadlineNotifications();
+
+			expect(native.notifyOverdueNativeDeadlineNotifications).toHaveBeenCalledWith(
+				[{ id: 1, useDeadline: true }],
+				new Map([[1, []]]),
+				afterNine,
+				{ maxAgeDays: 7 }
+			);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it('electron uses the desktop scheduler', async () => {
