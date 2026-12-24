@@ -187,6 +187,56 @@ describe('syncElectronDeadlineNotifications', () => {
 		expect(NotificationSpy).toHaveBeenCalledTimes(1);
 	});
 
+	it('keeps a still-valid timer whose trigger passes while the resync is loading', () => {
+		const NotificationSpy = vi.fn();
+		vi.stubGlobal('Notification', NotificationSpy);
+
+		const now = new Date(2026, 8, 5, 12, 0);
+		vi.setSystemTime(now);
+		const list = makeList();
+		const item = makeItem({ deadline: '2026-09-05T12:05' });
+		syncElectronDeadlineNotifications([list], new Map([[1, [item]]]), now);
+
+		// A slow resync started before 12:05 but resumes with a post-trigger
+		// timestamp; the queued timer must not be cleared out from under it.
+		syncElectronDeadlineNotifications([list], new Map([[1, [item]]]), new Date(2026, 8, 5, 12, 6));
+
+		vi.advanceTimersByTime(5 * 60 * 1000);
+		expect(NotificationSpy).toHaveBeenCalledTimes(1);
+	});
+
+	it('cancels a timer when the item is removed or its deadline is cleared', () => {
+		const NotificationSpy = vi.fn();
+		vi.stubGlobal('Notification', NotificationSpy);
+
+		const now = new Date(2026, 8, 5, 12, 0);
+		vi.setSystemTime(now);
+		const list = makeList();
+		const item = makeItem({ deadline: '2026-09-05T12:05' });
+		syncElectronDeadlineNotifications([list], new Map([[1, [item]]]), now);
+
+		syncElectronDeadlineNotifications([list], new Map([[1, [{ ...item, deadline: null }]]]), now);
+		vi.advanceTimersByTime(10 * 60 * 1000);
+		expect(NotificationSpy).not.toHaveBeenCalled();
+
+		const later = new Date(2026, 8, 5, 12, 10);
+		vi.setSystemTime(later);
+		const laterItem = makeItem({ deadline: '2026-09-05T12:15' });
+		syncElectronDeadlineNotifications([list], new Map([[1, [laterItem]]]), later);
+		syncElectronDeadlineNotifications([list], new Map(), later);
+		vi.advanceTimersByTime(10 * 60 * 1000);
+		expect(NotificationSpy).not.toHaveBeenCalled();
+
+		const laterStill = new Date(2026, 8, 5, 12, 20);
+		vi.setSystemTime(laterStill);
+		const offList = makeList({ useDeadline: false });
+		const laterItem2 = makeItem({ deadline: '2026-09-05T12:25' });
+		syncElectronDeadlineNotifications([list], new Map([[1, [laterItem2]]]), laterStill);
+		syncElectronDeadlineNotifications([offList], new Map([[1, [laterItem2]]]), laterStill);
+		vi.advanceTimersByTime(10 * 60 * 1000);
+		expect(NotificationSpy).not.toHaveBeenCalled();
+	});
+
 	it('re-arms in ~24.8-day chunks for a deadline further out than setTimeout can express', () => {
 		const NotificationSpy = vi.fn();
 		vi.stubGlobal('Notification', NotificationSpy);

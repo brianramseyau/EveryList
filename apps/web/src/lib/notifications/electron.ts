@@ -12,7 +12,10 @@ import { getHandledDeadlines, markHandled, markHandledMany, serverIdentity } fro
 // own in-renderer timers instead — reliable as long as the process stays
 // alive, which `apps/desktop/main.cjs`'s tray/background-run mode (enabled
 // alongside this feature) is responsible for.
-const scheduledTimeouts = new Map<number, ReturnType<typeof setTimeout>>();
+const scheduledTimeouts = new Map<
+	number,
+	{ handle: ReturnType<typeof setTimeout>; deadline: string }
+>();
 
 // `setTimeout`'s delay is a signed 32-bit int — anything past ~24.8 days
 // gets silently clamped to fire immediately instead of at the real delay.
@@ -65,7 +68,7 @@ function armTimeout(notification: ScheduledDeadlineNotification): void {
 		}
 	}, delay);
 	/* v8 ignore stop */
-	scheduledTimeouts.set(notification.itemId, handle);
+	scheduledTimeouts.set(notification.itemId, { handle, deadline: notification.deadline });
 }
 
 export async function requestElectronNotificationPermission(): Promise<boolean> {
@@ -89,17 +92,27 @@ export function syncElectronDeadlineNotifications(
 ): void {
 	const due = computeScheduledDeadlines(lists, itemsByListId, now);
 	const dueIds = new Set(due.map((notification) => notification.itemId));
+	const itemsById = new Map<number, ItemDto>();
+	for (const list of lists) {
+		if (list.useDeadline !== true) continue;
+		for (const item of itemsByListId.get(list.id) ?? []) itemsById.set(item.id, item);
+	}
 
-	for (const [itemId, handle] of scheduledTimeouts) {
-		if (!dueIds.has(itemId)) {
-			clearTimeout(handle);
-			scheduledTimeouts.delete(itemId);
-		}
+	for (const [itemId, entry] of scheduledTimeouts) {
+		if (dueIds.has(itemId)) continue;
+		// Keep a still-valid pending timer even when its trigger has just passed
+		// while the resync was loading: the timer callback may be queued and is
+		// about to deliver the reminder. Clear it only if the item was checked,
+		// removed, or its deadline changed/cleared.
+		const item = itemsById.get(itemId);
+		if (item && !item.checked && item.deadline === entry.deadline) continue;
+		clearTimeout(entry.handle);
+		scheduledTimeouts.delete(itemId);
 	}
 
 	for (const notification of due) {
 		const existing = scheduledTimeouts.get(notification.itemId);
-		if (existing) clearTimeout(existing);
+		if (existing) clearTimeout(existing.handle);
 		armTimeout(notification);
 	}
 }
@@ -136,6 +149,6 @@ export function notifyOverdueElectronDeadlineNotifications(
 /** Clears every pending deadline timer — used when the user turns the
  * notifications toggle off. */
 export function cancelAllElectronDeadlineNotifications(): void {
-	for (const handle of scheduledTimeouts.values()) clearTimeout(handle);
+	for (const entry of scheduledTimeouts.values()) clearTimeout(entry.handle);
 	scheduledTimeouts.clear();
 }
