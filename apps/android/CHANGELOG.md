@@ -21,6 +21,18 @@ tag; see `foundational/PLAN_35_PHASE_NATIVE_RELEASE_STREAMS.md`). Each entry has
 `pnpm prepare-android-release android-vX.Y.Z` refuses to bump versions until this file has an
 entry for `vX.Y.Z`, so write (or update) the entry on the release branch before bumping.
 
+## v1.8.9
+
+<!-- whats-new:start -->
+Date-only 9am deadline reminders are now kept through app resyncs, and a slow refresh that finishes just after 9am no longer loses that morning's reminder.
+<!-- whats-new:end -->
+
+- **Date-only 9am deadline reminders preserved** (#312) — resyncing local notifications no longer cancels a still-valid pending reminder whose trigger time has just passed before the OS delivers it, and resync/catch-up now evaluate the clock after loading lists and items so a slow load can't skip or mis-time the 9am reminder.
+
+**Upgrading:** this build carries the updated web client (server `v1.8.7`). No Android-side schema change and no server migration; it works against existing servers.
+
+**Full diff:** android-v1.8.8...android-v1.8.9
+
 ## v1.8.8
 
 <!-- whats-new:start -->
