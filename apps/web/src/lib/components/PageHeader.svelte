@@ -44,9 +44,10 @@
 		// (e.g. remembering scroll before returning) — `backHref` is still
 		// required alongside it as the link's href (so the row stays a real,
 		// right-clickable/middle-clickable link). Back navigation must always
-		// land on the screen's structural parent — never `history.back()`,
-		// which can walk into an unrelated earlier entry (a previous item edit
-		// or submenu).
+		// land on the screen's structural parent. A plain `history.back()` can
+		// walk into an unrelated earlier entry (a previous item edit or
+		// submenu) — a screen may only pop history when it knows the parent is
+		// the entry behind it (see the item edit page's `cameFromParentList`).
 		onBack?: () => void;
 		actions?: Snippet;
 		fixed?: boolean;

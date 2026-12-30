@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { goto, replaceState } from '$app/navigation';
+	import { afterNavigate, goto, replaceState } from '$app/navigation';
 	import { page } from '$app/state';
 	import { resolve } from '$app/paths';
 	import { Button, Label, Select } from 'flowbite-svelte';
@@ -31,6 +31,42 @@
 
 	const listId = $derived(Number(page.params.id));
 	const itemId = $derived(Number(page.params.itemId));
+
+	// Whether this page's history entry was opened directly from its own list-detail page, so
+	// returning to the list can pop the edit entry (history.back()) instead of pushing a second
+	// list entry on top of it — pushing left the saved edit screen behind the list, so a
+	// swipe-back / Android back gesture right after saving landed back on the item edit screen.
+	// Stored on the history entry itself (`page.state.fromListId`), not inferred from the
+	// navigation that just happened: the entry behind a given history entry never changes once
+	// it's created, so this stays correct across forward/back traversals and reloads (where
+	// `navigation.from` would describe the wrong neighbour or nothing at all).
+	let cameFromParentList = false;
+	afterNavigate((navigation) => {
+		// A reload restores page.state from the history entry; a popstate/forward traversal
+		// lands on an entry that already carries its recorded origin; and a same-route
+		// navigation keeps the entry's state when it replaces it (a pushed duplicate starts
+		// with fresh state, so it correctly reads as not from the list).
+		if (
+			navigation.type === 'enter' ||
+			navigation.type === 'popstate' ||
+			navigation.from?.url.pathname === page.url.pathname
+		) {
+			cameFromParentList = (page.state as ItemEditHistoryState).fromListId === listId;
+			return;
+		}
+		const from = navigation.from?.url;
+		cameFromParentList = from?.pathname === resolve('/lists/[id]', { id: String(listId) });
+		// Record the origin on this new entry so later traversals/reloads see the same answer.
+		// Always the current page's own URL with extra state — not statically verifiable by the
+		// lint rule (see closeReschedule below for the same technique).
+		// eslint-disable-next-line svelte/no-navigation-without-resolve
+		replaceState(page.url, {
+			...page.state,
+			fromListId: cameFromParentList ? listId : null
+		});
+	});
+
+	type ItemEditHistoryState = { fromListId?: number | null };
 
 	let list = $state<ListDto | null>(null);
 	let item = $state<ItemDto | null>(null);
@@ -246,10 +282,20 @@
 	});
 
 	// Back/Save always returns to this item's list — its structural parent.
-	// Never `history.back()` (see nav-direction.ts): that walks browser history
-	// and can land on an earlier item edit or a submenu instead of the list.
+	// Opened from that list: pop this edit entry, so the list is restored underneath it and the
+	// next swipe-back leaves the list rather than landing back on the saved edit screen. Every
+	// other way in (notification deep link, recently-deleted, cold reload): still land on the
+	// list, but replace this entry rather than stacking another so no stale edit screen is left
+	// behind either.
 	async function returnToList() {
-		await goto(resolve('/lists/[id]', { id: String(listId) }));
+		if (cameFromParentList) {
+			window.history.back();
+			return;
+		}
+		// If the dirty guard intercepts this and the user confirms Discard, resume with
+		// replaceState intact rather than letting it fall back to a pushing goto().
+		dirtyGuard.replaceNextNavigation();
+		await goto(resolve('/lists/[id]', { id: String(listId) }), { replaceState: true });
 	}
 
 	async function save() {
@@ -321,7 +367,11 @@
 			// intercept this goto() would leave the user stuck on this now-wrong
 			// list/item pairing if they chose Cancel.
 			saved = true;
-			await goto(resolve('/lists/[id]', { id: String(draftMoveTargetId) }));
+			// Replace the edit entry rather than pushing: leaving it behind would make a
+			// swipe-back from the destination list land on this now-stale edit screen.
+			await goto(resolve('/lists/[id]', { id: String(draftMoveTargetId) }), {
+				replaceState: true
+			});
 		} catch (err) {
 			error = err instanceof ApiError ? err.message : 'Failed to move item.';
 			moving = false;
