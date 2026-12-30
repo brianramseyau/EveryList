@@ -21,6 +21,18 @@ tag; see `foundational/PLAN_35_PHASE_NATIVE_RELEASE_STREAMS.md`). Each entry has
 `pnpm prepare-android-release android-vX.Y.Z` refuses to bump versions until this file has an
 entry for `vX.Y.Z`, so write (or update) the entry on the release branch before bumping.
 
+## v1.8.10
+
+<!-- whats-new:start -->
+After saving an edited item, swiping back now leaves the list instead of reopening the item editor. Returning from an item's Back button or Move-to-list also no longer leaves a stale edit screen behind.
+<!-- whats-new:end -->
+
+- **Correct back behaviour after saving an item** (#315) — returning from item edit to its list now pops or replaces the edit history entry instead of pushing a new list entry, so a swipe-back or Android back gesture after saving leaves the list rather than reopening the saved item editor. Same-item notification reschedules and widget deep links no longer stack a duplicate editor, and confirming Discard after the unsaved-changes prompt keeps the replacement navigation.
+
+**Upgrading:** this build carries the updated web client (server `v1.8.8`). No Android-side schema change and no server migration; it works against existing servers.
+
+**Full diff:** android-v1.8.9...android-v1.8.10
+
 ## v1.8.9
 
 <!-- whats-new:start -->
