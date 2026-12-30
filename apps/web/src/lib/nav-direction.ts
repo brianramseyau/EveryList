@@ -33,10 +33,12 @@ export function consumeSkipTransition(): boolean {
 }
 
 // Screens reached from the list-detail page (item edit, list settings, …)
-// return to it with an ordinary forward navigation, never `history.back()`:
-// back is always a structural step to the parent screen, so it can't land on
-// an unrelated earlier history entry such as a previous item edit or a
-// submenu the user happened to visit before. That rules out SvelteKit's own
+// return to it as a structural step to the parent screen, so back can't land
+// on an unrelated earlier history entry such as a previous item edit or a
+// submenu the user happened to visit before. Most do that with an ordinary
+// forward navigation (the item edit page instead pops its own entry with
+// `history.back()` when it knows the list is the entry behind it, and otherwise
+// replaces its entry). That rules out SvelteKit's own
 // scroll restoration, which only runs for a genuine back/forward traversal —
 // and even that loses the race against this app's client-only data load: the
 // list page starts every fresh mount (this return included — the component

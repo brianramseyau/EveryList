@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { goto, replaceState } from '$app/navigation';
+	import { afterNavigate, goto, replaceState } from '$app/navigation';
 	import { page } from '$app/state';
 	import { resolve } from '$app/paths';
 	import { Button, Label, Select } from 'flowbite-svelte';
@@ -31,6 +31,25 @@
 
 	const listId = $derived(Number(page.params.id));
 	const itemId = $derived(Number(page.params.itemId));
+
+	// Whether this page's history entry was opened from its own list-detail page, so returning to
+	// the list can pop the edit entry (history.back()) instead of pushing a second list entry on
+	// top of it — pushing left the saved edit screen behind the list, so a swipe-back / Android
+	// back gesture right after saving landed back on the item edit screen.
+	// Re-evaluated on each navigation into this page (a same-route jump to a different item
+	// changes the previous history entry too). A same-route query change on this item (e.g. the
+	// ?reschedule=1 param) keeps the original origin; a cold load/reload reports `from = null` and
+	// is treated as "not from the list".
+	let cameFromParentList = false;
+	afterNavigate((navigation) => {
+		const from = navigation.from?.url;
+		if (!from) {
+			cameFromParentList = false;
+			return;
+		}
+		if (from.pathname === page.url.pathname) return;
+		cameFromParentList = from.pathname === resolve('/lists/[id]', { id: String(listId) });
+	});
 
 	let list = $state<ListDto | null>(null);
 	let item = $state<ItemDto | null>(null);
@@ -246,10 +265,17 @@
 	});
 
 	// Back/Save always returns to this item's list — its structural parent.
-	// Never `history.back()` (see nav-direction.ts): that walks browser history
-	// and can land on an earlier item edit or a submenu instead of the list.
+	// Opened from that list: pop this edit entry, so the list is restored underneath it and the
+	// next swipe-back leaves the list rather than landing back on the saved edit screen. Every
+	// other way in (notification deep link, recently-deleted, cold reload): still land on the
+	// list, but replace this entry rather than stacking another so no stale edit screen is left
+	// behind either.
 	async function returnToList() {
-		await goto(resolve('/lists/[id]', { id: String(listId) }));
+		if (cameFromParentList) {
+			window.history.back();
+			return;
+		}
+		await goto(resolve('/lists/[id]', { id: String(listId) }), { replaceState: true });
 	}
 
 	async function save() {
@@ -321,7 +347,11 @@
 			// intercept this goto() would leave the user stuck on this now-wrong
 			// list/item pairing if they chose Cancel.
 			saved = true;
-			await goto(resolve('/lists/[id]', { id: String(draftMoveTargetId) }));
+			// Replace the edit entry rather than pushing: leaving it behind would make a
+			// swipe-back from the destination list land on this now-stale edit screen.
+			await goto(resolve('/lists/[id]', { id: String(draftMoveTargetId) }), {
+				replaceState: true
+			});
 		} catch (err) {
 			error = err instanceof ApiError ? err.message : 'Failed to move item.';
 			moving = false;

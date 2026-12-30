@@ -202,3 +202,40 @@ small adapter; the response to resume is identical on PWA and native.
 - Cold-launch with no network, then restore network → cached list remains visible, then reconciles
   when the server becomes reachable.
 - Native iOS/Android: same background/add/reopen sequence behaves identically.
+
+## Addendum — Back navigation after saving an item
+
+Reported on Android/PWA: edit an item, Save, then swipe back — the app returned to the item edit
+screen instead of the list's parent screen. `save()` called `returnToList()`, which always did a
+forward `goto('/lists/[id]')`, leaving the saved edit screen in browser history:
+`[…, list, edit, list]`. Swipe-back (a plain `popstate`) landed on the stale `edit` entry. The
+same shape applied to the Back header arrow and Move-to-list, and to the other screens that return
+to the list the same way (left as a follow-up).
+
+### Decisions
+
+- **Pop the edit entry when it was opened from its parent list.** The item edit page tracks (via
+  `afterNavigate`) whether the history entry behind it is the same list's detail page. If so,
+  returning to the list uses `history.back()` — the stack becomes `[…, list]`, so the next
+  swipe-back leaves the list for wherever the list came from. A search-param-only change on the
+  same item route keeps the original origin, while a navigation from a different pathname
+  re-evaluates it; a fresh page load has `from = null` and falls back to the replace branch.
+- **Never push a second list entry.** Where the previous entry is not this list (notification deep
+  link, recently-deleted, cold reload), returning still lands on the structural parent but uses
+  `goto(listUrl, { replaceState: true })` so the edit entry is replaced rather than left behind.
+- **Move-to-list** replaces the edit entry with the destination list (`replaceState: true`) — its
+  destination is never the previous entry.
+- **Dirty guard unchanged.** On the Back arrow with unsaved edits, `history.back()` fires
+  `beforeNavigate` with a `popstate` target; cancelling keeps the page, confirming re-issues the
+  popstate via `history.go(delta)` (already handled by `createDirtyGuard`). Save clears `isDirty`
+  before returning so it never prompts.
+
+### Tests
+
+- Item edit page spec: Save/Back from the list uses `history.back()`; Save/Back after a deep link
+  or reload uses `goto('/lists/1', { replaceState: true })`; a same-route param change preserves
+  the origin; Move uses `replaceState: true`; save still does not prompt, and cancelling the
+  dirty prompt keeps the draft.
+- Manual (Android PWA): list → item edit → Save → swipe back leaves the list (does not show the
+  edit screen); repeat with the Back header arrow and the desktop edit link; notification deep
+  link → edit → Save → swipe back lands on the list, which replaces the edit entry.

@@ -1,12 +1,13 @@
 import { page } from 'vitest/browser';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render } from 'vitest-browser-svelte';
-import type { BeforeNavigate } from '@sveltejs/kit';
+import type { AfterNavigate, BeforeNavigate } from '@sveltejs/kit';
 import type { CategoryDto, FavoriteItemDto, ItemDto, ListDto, StoreDto } from '@everylist/shared';
 import { setToken, clearToken } from '$lib/api/token';
 import { ApiError } from '$lib/api/client';
 
 const beforeNavigateHandlers: Array<(navigation: BeforeNavigate) => void> = [];
+const afterNavigateHandlers: Array<(navigation: AfterNavigate) => void> = [];
 
 // Only `params` is reactive ($state, plain strings only) — needed so a test can simulate
 // SvelteKit reusing this mounted component for a same-route navigation to a different item
@@ -32,6 +33,9 @@ vi.mock('$app/navigation', () => ({
 	replaceState: vi.fn(),
 	beforeNavigate: (handler: (navigation: BeforeNavigate) => void) => {
 		beforeNavigateHandlers.push(handler);
+	},
+	afterNavigate: (handler: (navigation: AfterNavigate) => void) => {
+		afterNavigateHandlers.push(handler);
 	}
 }));
 vi.mock('$lib/api/lists', () => ({ fetchList: vi.fn(), fetchLists: vi.fn() }));
@@ -133,6 +137,18 @@ function makeFavorite(
 	};
 }
 
+function makeAfterNavigate(
+	from: string | null,
+	to = 'https://everylist.example/lists/1/items/100'
+): AfterNavigate {
+	return {
+		from: from ? { url: new URL(from, 'https://everylist.example') } : null,
+		to: { url: new URL(to) },
+		type: 'link',
+		delta: null
+	} as unknown as AfterNavigate;
+}
+
 function makeNavigation(to: string | null): BeforeNavigate {
 	return {
 		from: null,
@@ -182,6 +198,7 @@ describe('Item detail +page.svelte', () => {
 		vi.mocked(getDeadlineNotificationsPreference).mockReturnValue(false);
 		vi.mocked(resyncDeadlineNotifications).mockResolvedValue(undefined);
 		beforeNavigateHandlers.length = 0;
+		afterNavigateHandlers.length = 0;
 	});
 
 	afterEach(async () => {
@@ -392,6 +409,101 @@ describe('Item detail +page.svelte', () => {
 		});
 		await expect.poll(() => vi.mocked(goto).mock.calls.length).toBe(1);
 		expect(vi.mocked(goto).mock.calls[0]?.[0]).toBe('/lists/1');
+		expect(vi.mocked(goto).mock.calls[0]?.[1]).toEqual({ replaceState: true });
+	});
+
+	it('pops the edit entry on Save when the list was the entry behind it', async () => {
+		const db = getDb()!;
+		await db.items.put(makeItem({ id: 100, name: 'Bananas' }));
+		vi.mocked(updateItem).mockResolvedValue(undefined);
+		const backSpy = vi.spyOn(window.history, 'back').mockImplementation(() => {});
+
+		render(ItemDetailPage);
+		await expect.element(page.getByLabelText('Name')).toHaveValue('Bananas');
+		afterNavigateHandlers.at(-1)!(makeAfterNavigate('https://everylist.example/lists/1'));
+
+		await page.getByLabelText('Name').fill('Ripe Bananas');
+		await page.getByRole('button', { name: 'Save' }).click();
+
+		await expect.poll(() => backSpy.mock.calls.length).toBe(1);
+		expect(goto).not.toHaveBeenCalled();
+		backSpy.mockRestore();
+	});
+
+	it('pops the edit entry on the Back arrow when the list was the entry behind it', async () => {
+		const db = getDb()!;
+		await db.items.put(makeItem({ id: 100, name: 'Bananas' }));
+		const backSpy = vi.spyOn(window.history, 'back').mockImplementation(() => {});
+
+		render(ItemDetailPage);
+		await expect.element(page.getByLabelText('Name')).toHaveValue('Bananas');
+		afterNavigateHandlers.at(-1)!(makeAfterNavigate('https://everylist.example/lists/1'));
+
+		await page.getByRole('link', { name: 'Back to list' }).click();
+
+		expect(backSpy).toHaveBeenCalledTimes(1);
+		expect(goto).not.toHaveBeenCalled();
+		backSpy.mockRestore();
+	});
+
+	it('replaces the edit entry on Back after a reload or deep link (no previous entry)', async () => {
+		const db = getDb()!;
+		await db.items.put(makeItem({ id: 100, name: 'Bananas' }));
+		const backSpy = vi.spyOn(window.history, 'back').mockImplementation(() => {});
+
+		render(ItemDetailPage);
+		await expect.element(page.getByLabelText('Name')).toHaveValue('Bananas');
+		afterNavigateHandlers.at(-1)!(makeAfterNavigate(null));
+
+		await page.getByRole('link', { name: 'Back to list' }).click();
+
+		expect(backSpy).not.toHaveBeenCalled();
+		await expect.poll(() => vi.mocked(goto).mock.calls.length).toBe(1);
+		expect(vi.mocked(goto).mock.calls[0]?.[0]).toBe('/lists/1');
+		expect(vi.mocked(goto).mock.calls[0]?.[1]).toEqual({ replaceState: true });
+		backSpy.mockRestore();
+	});
+
+	it('replaces the edit entry when arrived from a screen other than the list', async () => {
+		const db = getDb()!;
+		await db.items.put(makeItem({ id: 100, name: 'Bananas' }));
+		const backSpy = vi.spyOn(window.history, 'back').mockImplementation(() => {});
+
+		render(ItemDetailPage);
+		await expect.element(page.getByLabelText('Name')).toHaveValue('Bananas');
+		afterNavigateHandlers.at(-1)!(
+			makeAfterNavigate('https://everylist.example/lists/1/recently-deleted')
+		);
+
+		await page.getByRole('link', { name: 'Back to list' }).click();
+
+		expect(backSpy).not.toHaveBeenCalled();
+		await expect.poll(() => vi.mocked(goto).mock.calls.length).toBe(1);
+		expect(vi.mocked(goto).mock.calls[0]?.[1]).toEqual({ replaceState: true });
+		backSpy.mockRestore();
+	});
+
+	it('keeps the list origin across a same-route search-param change', async () => {
+		const db = getDb()!;
+		await db.items.put(makeItem({ id: 100, name: 'Bananas' }));
+		const backSpy = vi.spyOn(window.history, 'back').mockImplementation(() => {});
+
+		render(ItemDetailPage);
+		await expect.element(page.getByLabelText('Name')).toHaveValue('Bananas');
+		afterNavigateHandlers.at(-1)!(makeAfterNavigate('https://everylist.example/lists/1'));
+		pageMock.url = new URL('https://everylist.example/lists/1/items/100?reschedule=1');
+		afterNavigateHandlers.at(-1)!(
+			makeAfterNavigate(
+				'https://everylist.example/lists/1/items/100',
+				'https://everylist.example/lists/1/items/100?reschedule=1'
+			)
+		);
+
+		await page.getByRole('link', { name: 'Back to list' }).click();
+
+		expect(backSpy).toHaveBeenCalledTimes(1);
+		expect(goto).not.toHaveBeenCalled();
+		backSpy.mockRestore();
 	});
 
 	it('does not resync native deadline notifications on save when the preference is off', async () => {
@@ -1277,6 +1389,7 @@ describe('Item detail +page.svelte', () => {
 		expect(moveItemToList).toHaveBeenCalledWith(1, 100, 2);
 		await expect.poll(() => vi.mocked(goto).mock.calls.length).toBe(1);
 		expect(vi.mocked(goto).mock.calls[0]?.[0]).toBe('/lists/2');
+		expect(vi.mocked(goto).mock.calls[0]?.[1]).toEqual({ replaceState: true });
 	});
 
 	it('clears the chosen destination back to unset, disabling the Move button again', async () => {
