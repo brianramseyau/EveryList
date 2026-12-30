@@ -141,6 +141,26 @@
 		}
 	}
 
+	// Navigating to the item editor that is already on screen (e.g. its notification's
+	// Reschedule action) replaces the current history entry instead of pushing a duplicate
+	// editor: two edit entries in a row are indistinguishable to the editor's origin tracking,
+	// and returning from the second would leave the first behind it.
+	function gotoItemEditor(listId: string, itemId: string, query = ''): void {
+		const itemPath = resolve('/lists/[id]/items/[itemId]', { id: listId, itemId });
+		if (page.url.pathname === itemPath) {
+			// Keep page.state — the editor records its list origin there.
+			// eslint-disable-next-line svelte/no-navigation-without-resolve
+			void goto(`${itemPath}${query}`, { replaceState: true, state: page.state });
+			return;
+		}
+		if (query) {
+			// eslint-disable-next-line svelte/no-navigation-without-resolve
+			void goto(`${itemPath}${query}`);
+			return;
+		}
+		void goto(itemPath);
+	}
+
 	onMount(() => {
 		// Native/desktop builds have no baked-in server address (PLAN_13_PHASE_NATIVE_APP_SHELL.md §1,
 		// PLAN_22_PHASE_DESKTOP_APP_ELECTRON.md §1/§4) — gate here rather than on /login itself, since a
@@ -195,23 +215,13 @@
 					// straight into the item editor, which redirects to /login without preserving the
 					// destination — same reasoning as the appUrlOpen deep-link guard below.
 					if (!loggedIn) return;
-					void goto(
-						resolve('/lists/[id]/items/[itemId]', { id: String(listId), itemId: String(itemId) })
-					);
+					gotoItemEditor(String(listId), String(itemId));
 				},
 				(listId, itemId) => {
 					// iOS-only in practice (see registerNativeDeadlineActionTypes) — Android's
 					// "Reschedule" action never reaches this JS listener at all.
 					if (!loggedIn) return;
-					// The `?reschedule=1` suffix is always appended to this app's own resolved item
-					// route — safe, but not statically verifiable by the lint rule, same technique
-					// ingressBase()'s own goto() above uses.
-					const itemPath = resolve('/lists/[id]/items/[itemId]', {
-						id: String(listId),
-						itemId: String(itemId)
-					});
-					// eslint-disable-next-line svelte/no-navigation-without-resolve
-					void goto(`${itemPath}?reschedule=1`);
+					gotoItemEditor(String(listId), String(itemId), '?reschedule=1');
 				}
 			);
 			resumeHandle = App.addListener('resume', () => void refreshDeadlineNotifications());
@@ -221,7 +231,7 @@
 				let match = /^everylist:\/\/lists\/(\d+)\/items\/(\d+)$/.exec(url);
 				if (match) {
 					const [, listId, itemId] = match;
-					void goto(resolve('/lists/[id]/items/[itemId]', { id: listId, itemId }));
+					gotoItemEditor(listId, itemId);
 					return;
 				}
 				// `everylist://lists/<id>` — the Android widget's quick-add (+) tap, which lands on

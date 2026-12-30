@@ -32,24 +32,41 @@
 	const listId = $derived(Number(page.params.id));
 	const itemId = $derived(Number(page.params.itemId));
 
-	// Whether this page's history entry was opened from its own list-detail page, so returning to
-	// the list can pop the edit entry (history.back()) instead of pushing a second list entry on
-	// top of it — pushing left the saved edit screen behind the list, so a swipe-back / Android
-	// back gesture right after saving landed back on the item edit screen.
-	// Re-evaluated on each navigation into this page (a same-route jump to a different item
-	// changes the previous history entry too). A same-route query change on this item (e.g. the
-	// ?reschedule=1 param) keeps the original origin; a cold load/reload reports `from = null` and
-	// is treated as "not from the list".
+	// Whether this page's history entry was opened directly from its own list-detail page, so
+	// returning to the list can pop the edit entry (history.back()) instead of pushing a second
+	// list entry on top of it — pushing left the saved edit screen behind the list, so a
+	// swipe-back / Android back gesture right after saving landed back on the item edit screen.
+	// Stored on the history entry itself (`page.state.fromListId`), not inferred from the
+	// navigation that just happened: the entry behind a given history entry never changes once
+	// it's created, so this stays correct across forward/back traversals and reloads (where
+	// `navigation.from` would describe the wrong neighbour or nothing at all).
 	let cameFromParentList = false;
 	afterNavigate((navigation) => {
-		const from = navigation.from?.url;
-		if (!from) {
-			cameFromParentList = false;
+		// A reload restores page.state from the history entry; a popstate/forward traversal
+		// lands on an entry that already carries its recorded origin; and a same-route
+		// navigation keeps the entry's state when it replaces it (a pushed duplicate starts
+		// with fresh state, so it correctly reads as not from the list).
+		if (
+			navigation.type === 'enter' ||
+			navigation.type === 'popstate' ||
+			navigation.from?.url.pathname === page.url.pathname
+		) {
+			cameFromParentList = (page.state as ItemEditHistoryState).fromListId === listId;
 			return;
 		}
-		if (from.pathname === page.url.pathname) return;
-		cameFromParentList = from.pathname === resolve('/lists/[id]', { id: String(listId) });
+		const from = navigation.from?.url;
+		cameFromParentList = from?.pathname === resolve('/lists/[id]', { id: String(listId) });
+		// Record the origin on this new entry so later traversals/reloads see the same answer.
+		// Always the current page's own URL with extra state — not statically verifiable by the
+		// lint rule (see closeReschedule below for the same technique).
+		// eslint-disable-next-line svelte/no-navigation-without-resolve
+		replaceState(page.url, {
+			...page.state,
+			fromListId: cameFromParentList ? listId : null
+		});
 	});
+
+	type ItemEditHistoryState = { fromListId?: number | null };
 
 	let list = $state<ListDto | null>(null);
 	let item = $state<ItemDto | null>(null);
@@ -275,6 +292,9 @@
 			window.history.back();
 			return;
 		}
+		// If the dirty guard intercepts this and the user confirms Discard, resume with
+		// replaceState intact rather than letting it fall back to a pushing goto().
+		dirtyGuard.replaceNextNavigation();
 		await goto(resolve('/lists/[id]', { id: String(listId) }), { replaceState: true });
 	}
 

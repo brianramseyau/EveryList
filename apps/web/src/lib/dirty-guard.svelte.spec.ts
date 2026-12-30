@@ -148,6 +148,17 @@ describe('createDirtyGuard', () => {
 		historyGoSpy.mockRestore();
 	});
 
+	it('confirmDiscard preserves a replaceState navigation the guard intercepted', () => {
+		const guard = createDirtyGuard(() => true);
+		const handler = beforeNavigateHandlers.at(-1)!;
+		guard.replaceNextNavigation();
+		handler(makeNavigation({ type: 'goto', to: 'http://x/lists' }));
+
+		guard.confirmDiscard();
+
+		expect(goto).toHaveBeenCalledWith(new URL('http://x/lists'), { replaceState: true });
+	});
+
 	it('confirmDiscard is a no-op when there is no pending navigation', () => {
 		const guard = createDirtyGuard(() => false);
 

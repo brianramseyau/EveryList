@@ -12,13 +12,28 @@ import type { BeforeNavigate } from '@sveltejs/kit';
 // the native beforeunload prompt instead of deferring to it.
 export function createDirtyGuard(isDirty: () => boolean) {
 	let open = $state(false);
-	let pending: { url: URL; type: BeforeNavigate['type']; delta: number | undefined } | null = null;
+	let pending: {
+		url: URL;
+		type: BeforeNavigate['type'];
+		delta: number | undefined;
+		replace: boolean;
+	} | null = null;
 	// Set right before the confirmed navigation below, so that call's own
 	// beforeNavigate re-entry (isDirty() is still true at that point — nothing
 	// has cleared the draft yet) doesn't intercept and cancel itself.
 	let bypassNext = false;
+	// Set by a caller about to navigate with `{ replaceState: true }`, so a
+	// cancelled-then-confirmed navigation resumes with the same option instead of
+	// a pushing goto() that leaves this page's history entry behind.
+	let nextReplace = false;
+
+	function replaceNextNavigation() {
+		nextReplace = true;
+	}
 
 	beforeNavigate((navigation) => {
+		const replace = nextReplace;
+		nextReplace = false;
 		if (bypassNext) {
 			bypassNext = false;
 			return;
@@ -33,7 +48,8 @@ export function createDirtyGuard(isDirty: () => boolean) {
 			pending = {
 				url: navigation.to.url,
 				type: navigation.type,
-				delta: navigation.type === 'popstate' ? navigation.delta : undefined
+				delta: navigation.type === 'popstate' ? navigation.delta : undefined,
+				replace
 			};
 		}
 		open = true;
@@ -55,6 +71,11 @@ export function createDirtyGuard(isDirty: () => boolean) {
 		// target.url is SvelteKit's own already-resolved navigation target
 		// (from the beforeNavigate callback above), not a statically-checkable
 		// literal — same situation as +layout.svelte's HA sign-in redirect.
+		if (target.replace) {
+			// eslint-disable-next-line svelte/no-navigation-without-resolve
+			void goto(target.url, { replaceState: true });
+			return;
+		}
 		// eslint-disable-next-line svelte/no-navigation-without-resolve
 		void goto(target.url);
 	}
@@ -74,6 +95,7 @@ export function createDirtyGuard(isDirty: () => boolean) {
 		get open() {
 			return open;
 		},
+		replaceNextNavigation,
 		confirmDiscard,
 		cancelDiscard,
 		beforeunload

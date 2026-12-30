@@ -139,13 +139,14 @@ function makeFavorite(
 
 function makeAfterNavigate(
 	from: string | null,
-	to = 'https://everylist.example/lists/1/items/100'
+	options: { type?: AfterNavigate['type']; to?: string } = {}
 ): AfterNavigate {
+	const to = options.to ?? 'https://everylist.example/lists/1/items/100';
 	return {
 		from: from ? { url: new URL(from, 'https://everylist.example') } : null,
 		to: { url: new URL(to) },
-		type: 'link',
-		delta: null
+		type: options.type ?? 'link',
+		delta: options.type === 'popstate' ? -1 : null
 	} as unknown as AfterNavigate;
 }
 
@@ -412,7 +413,7 @@ describe('Item detail +page.svelte', () => {
 		expect(vi.mocked(goto).mock.calls[0]?.[1]).toEqual({ replaceState: true });
 	});
 
-	it('pops the edit entry on Save when the list was the entry behind it', async () => {
+	it('records the list origin on the edit entry and pops it on Save', async () => {
 		const db = getDb()!;
 		await db.items.put(makeItem({ id: 100, name: 'Bananas' }));
 		vi.mocked(updateItem).mockResolvedValue(undefined);
@@ -421,6 +422,7 @@ describe('Item detail +page.svelte', () => {
 		render(ItemDetailPage);
 		await expect.element(page.getByLabelText('Name')).toHaveValue('Bananas');
 		afterNavigateHandlers.at(-1)!(makeAfterNavigate('https://everylist.example/lists/1'));
+		expect(replaceState).toHaveBeenCalledWith(expect.any(URL), { fromListId: 1 });
 
 		await page.getByLabelText('Name').fill('Ripe Bananas');
 		await page.getByRole('button', { name: 'Save' }).click();
@@ -446,14 +448,14 @@ describe('Item detail +page.svelte', () => {
 		backSpy.mockRestore();
 	});
 
-	it('replaces the edit entry on Back after a reload or deep link (no previous entry)', async () => {
+	it('replaces the edit entry on Back after a cold reload (no previous entry)', async () => {
 		const db = getDb()!;
 		await db.items.put(makeItem({ id: 100, name: 'Bananas' }));
 		const backSpy = vi.spyOn(window.history, 'back').mockImplementation(() => {});
 
 		render(ItemDetailPage);
 		await expect.element(page.getByLabelText('Name')).toHaveValue('Bananas');
-		afterNavigateHandlers.at(-1)!(makeAfterNavigate(null));
+		afterNavigateHandlers.at(-1)!(makeAfterNavigate(null, { type: 'enter' }));
 
 		await page.getByRole('link', { name: 'Back to list' }).click();
 
@@ -474,6 +476,7 @@ describe('Item detail +page.svelte', () => {
 		afterNavigateHandlers.at(-1)!(
 			makeAfterNavigate('https://everylist.example/lists/1/recently-deleted')
 		);
+		expect(replaceState).toHaveBeenCalledWith(expect.any(URL), { fromListId: null });
 
 		await page.getByRole('link', { name: 'Back to list' }).click();
 
@@ -483,7 +486,67 @@ describe('Item detail +page.svelte', () => {
 		backSpy.mockRestore();
 	});
 
-	it('keeps the list origin across a same-route search-param change', async () => {
+	it('treats a link navigation with no previous entry as not from the list', async () => {
+		const db = getDb()!;
+		await db.items.put(makeItem({ id: 100, name: 'Bananas' }));
+		const backSpy = vi.spyOn(window.history, 'back').mockImplementation(() => {});
+
+		render(ItemDetailPage);
+		await expect.element(page.getByLabelText('Name')).toHaveValue('Bananas');
+		afterNavigateHandlers.at(-1)!(makeAfterNavigate(null));
+		expect(replaceState).toHaveBeenCalledWith(expect.any(URL), { fromListId: null });
+
+		await page.getByRole('link', { name: 'Back to list' }).click();
+
+		expect(backSpy).not.toHaveBeenCalled();
+		expect(goto).toHaveBeenCalledWith('/lists/1', { replaceState: true });
+		backSpy.mockRestore();
+	});
+
+	it('reads the recorded origin back on a popstate traversal instead of the screen just left', async () => {
+		const db = getDb()!;
+		await db.items.put(makeItem({ id: 100, name: 'Bananas' }));
+		const backSpy = vi.spyOn(window.history, 'back').mockImplementation(() => {});
+		pageMock.state = { fromListId: 1 };
+
+		render(ItemDetailPage);
+		await expect.element(page.getByLabelText('Name')).toHaveValue('Bananas');
+		afterNavigateHandlers.at(-1)!(
+			makeAfterNavigate('https://everylist.example/lists/2', { type: 'popstate' })
+		);
+
+		await page.getByRole('link', { name: 'Back to list' }).click();
+
+		expect(backSpy).toHaveBeenCalledTimes(1);
+		expect(goto).not.toHaveBeenCalled();
+		backSpy.mockRestore();
+	});
+
+	it('keeps the recorded origin across a same-route search-param replacement', async () => {
+		const db = getDb()!;
+		await db.items.put(makeItem({ id: 100, name: 'Bananas' }));
+		const backSpy = vi.spyOn(window.history, 'back').mockImplementation(() => {});
+		pageMock.state = { fromListId: 1 };
+		vi.mocked(replaceState).mockClear();
+
+		render(ItemDetailPage);
+		await expect.element(page.getByLabelText('Name')).toHaveValue('Bananas');
+		afterNavigateHandlers.at(-1)!(
+			makeAfterNavigate('https://everylist.example/lists/1/items/100', {
+				type: 'goto',
+				to: 'https://everylist.example/lists/1/items/100?reschedule=1'
+			})
+		);
+		expect(replaceState).not.toHaveBeenCalled();
+
+		await page.getByRole('link', { name: 'Back to list' }).click();
+
+		expect(backSpy).toHaveBeenCalledTimes(1);
+		expect(goto).not.toHaveBeenCalled();
+		backSpy.mockRestore();
+	});
+
+	it('does not treat a pushed same-item duplicate entry as opened from the list', async () => {
 		const db = getDb()!;
 		await db.items.put(makeItem({ id: 100, name: 'Bananas' }));
 		const backSpy = vi.spyOn(window.history, 'back').mockImplementation(() => {});
@@ -491,18 +554,20 @@ describe('Item detail +page.svelte', () => {
 		render(ItemDetailPage);
 		await expect.element(page.getByLabelText('Name')).toHaveValue('Bananas');
 		afterNavigateHandlers.at(-1)!(makeAfterNavigate('https://everylist.example/lists/1'));
-		pageMock.url = new URL('https://everylist.example/lists/1/items/100?reschedule=1');
+		vi.mocked(goto).mockClear();
+		pageMock.state = {};
 		afterNavigateHandlers.at(-1)!(
-			makeAfterNavigate(
-				'https://everylist.example/lists/1/items/100',
-				'https://everylist.example/lists/1/items/100?reschedule=1'
-			)
+			makeAfterNavigate('https://everylist.example/lists/1/items/100', {
+				type: 'goto',
+				to: 'https://everylist.example/lists/1/items/100?reschedule=1'
+			})
 		);
 
 		await page.getByRole('link', { name: 'Back to list' }).click();
 
-		expect(backSpy).toHaveBeenCalledTimes(1);
-		expect(goto).not.toHaveBeenCalled();
+		expect(backSpy).not.toHaveBeenCalled();
+		await expect.poll(() => vi.mocked(goto).mock.calls.length).toBe(1);
+		expect(vi.mocked(goto).mock.calls[0]?.[1]).toEqual({ replaceState: true });
 		backSpy.mockRestore();
 	});
 
